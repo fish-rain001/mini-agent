@@ -1,0 +1,53 @@
+{
+  "permissions": {
+    "mode": "default",
+
+    "rules": {
+      "allow": [
+        "Read",
+        "Glob",
+        "Grep",
+        "WebSearch",
+        "WebFetch",
+        "TodoWrite",
+        "TaskOutput",
+        "Bash:git status",
+        "Bash:git diff",
+        "Bash:git log",
+        "Bash:ls",
+        "Bash:dir"
+      ],
+      "deny": [
+        "Bash:rm -rf /",
+        "Bash:sudo",
+        "Bash:chmod 777"
+      ],
+      "ask": [
+        "Bash",
+        "Write",
+        "Edit",
+        "NotebookEdit",
+        "Agent",
+        "TaskStop",
+        "EnterPlanMode"
+      ]
+    },
+
+    "additionalWorkingDirectories": []
+  },
+
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python .claude/hooks/permission_request.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
