@@ -1672,27 +1672,31 @@ async def call(self, input_data, context):
 
 ---
 
-#### 核心设计决策：为什么不用 RAG / 向量数据库？
+#### 核心设计决策：向量检索优先 + LLM 直选降级
+
+长期记忆用 **Milvus 向量检索**（BGE-M3 稠密 + BM25 稀疏混合检索），连不上 Milvus 时降级回 **LLM 直选**。
 
 ```
-┌─────────────────────────────────────────────────┐
-│              向量数据库方案 (RAG)                  │
-│  chunk → embedding → 向量搜索 → top-K → 注入      │
-│  需要: embedding 模型 + 向量数据库 + 分块策略       │
-│  优势: 规模可扩展 (万级以上)                        │
-│  劣势: 引入额外基础设施、embedding 成本、语义不准   │
-└─────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────┐
-│             mini-agent 方案 (LLM 直选)             │
-│  所有记忆标题+摘要 → 发给 LLM → LLM 挑最相关的     │
-│  需要: 无额外基础设施                               │
-│  优势: 零依赖、语义理解准确（LLM 直接判断）          │
-│  劣势: 记忆数量到几千条时 prompt 太长               │
-└─────────────────────────────────────────────────┘
+检索流程（每轮 LLM 调用前）:
+  find_relevant(query)
+    │
+    ├─ ① 优先向量检索（Milvus）
+    │     query → BGE-M3 embed → Milvus 混合检索 → top-k 相关记忆
+    │     ✓ 语义相似 + 关键词匹配，可扩展到万级
+    │
+    └─ ② 降级 LLM 直选（Milvus 未连接时）
+          所有记忆 name+description → 发给 LLM → LLM 挑最相关
+          ✓ 零额外依赖，但记忆量到几千条时 prompt 太长
 ```
 
-> **一句话：** 个人 Agent 的记忆量是 50~200 条。这个规模下，把所有记忆标题和一行描述发给 LLM，让 LLM 自己判断相关性——比向量检索更准，且零额外基础设施。"当记忆量到几千条以上，这个方案就不 scalable 了，那时需要引入向量检索。"（面试标准回答）
+| | 向量检索（Milvus，主路径） | LLM 直选（降级） |
+|---|---|---|
+| **基础设施** | embedding 模型 + Milvus | 零（文件系统） |
+| **规模** | 万级以上 | ~500 条（prompt 限制） |
+| **精度** | 语义相似 + 关键词匹配 | LLM 直接判断 |
+| **触发条件** | Milvus 已连接 | Milvus 未连接（降级） |
+
+> **一句话：** 升级后默认走向量检索（解决 LLM 直选在记忆量大时的 prompt 长度瓶颈），但保留 LLM 直选作为 Milvus 不可用时的降级路径——文件兜底 + 向量检索 + LLM 直选三层，任何一层挂了都能继续工作。
 
 ---
 
@@ -1743,18 +1747,20 @@ Prefers Python over JavaScript for new projects.
 - [project-deadline](project-deadline.md) — Q3 deadline is July 15, no new features after July 10
 ```
 
-> **关键设计：** 启动时 `MEMORY.md` 作为 system prompt 的一部分注入（[prompt/builder.py](prompt/builder.py) `_load_memory_prompt()`），LLM 每次对话都能看到完整索引，知道"有哪些记忆可用"。记忆选择通过 `_inject_memories()` 每轮单独执行，选中的记忆全文以 `<system-reminder>` 注入。索引是"目录"，不替代检索——检索靠 LLM 直选。
+> **关键设计：** 启动时 `MEMORY.md` 作为 system prompt 的一部分注入（[prompt/builder.py](prompt/builder.py) `_load_memory_prompt()`），LLM 每次对话都能看到完整索引，知道"有哪些记忆可用"。记忆选择通过 `_inject_memories()` 每轮单独执行，选中的记忆全文以 `<system-reminder>` 注入。索引是"目录"，不替代检索——检索靠 Milvus 向量检索，降级 LLM 直选。
 
 ---
 
-#### 四个组件分工
+#### 组件分工
 
 | 组件 | 干什么 | 触发时机 |
 |------|--------|---------|
-| store.py | 文件系统 CRUD + MEMORY.md 索引维护 | 记忆提取子 Agent 写文件时 |
-| recall.py | LLM 语义选择 + alreadySurfaced 调用间去重 | 每次 LLM 调用前 |
+| store.py | 文件 CRUD + MEMORY.md 索引 + Milvus 写入/检索（带 fallback） | 记忆写入/读取时 |
+| milvus_store.py | Milvus 混合检索（稠密 + 稀疏 RRF 融合） | 向量检索时 |
+| embedding.py | BGE-M3 稠密向量 + BM25 稀疏向量 | 记忆写入 Milvus / 查询时 |
+| recall.py | 向量检索优先 + LLM 直选降级 + alreadySurfaced 去重 | 每次 LLM 调用前 |
 | memory_age.py | 计算时效标记（"3 days ago"） | 记忆被注入系统提示时 |
-| extractor.py | 对话结束后自动提取新记忆 | 每次对话结束后 |
+| extractor.py | 对话结束后自动提取新记忆 + 同步 Milvus | 每次对话结束后 |
 
 ---
 
@@ -1781,38 +1787,41 @@ if relevant:
 
 ---
 
-#### 第 2 步：recall.py — LLM 选择 + alreadySurfaced 过滤
+#### 第 2 步：recall.py — 向量检索优先 + LLM 直选降级
 
-[memory/recall.py:51-88](memory/recall.py#L51-L88)：
+[memory/recall.py](memory/recall.py) — `find_relevant()`：
 
 ```python
 async def find_relevant(self, query, model_id, api_key, base_url, top_k=5):
-    memories = self.store.load_all()                            # 读所有 .md 文件
+    # ━━━ 路径 1：向量检索（Milvus）━━━
+    vector_results = self.store.search_vector(query, top_k=top_k)
+    if vector_results:
+        fresh = [m for m in vector_results if m.name not in self._already_surfaced]
+        if fresh:
+            for m in fresh:
+                self._already_surfaced.add(m.name)
+            return fresh[:top_k]
 
-    # 过滤已展示的记忆——本轮已经注入过的，不要再重复选择
+    # ━━━ 路径 2：降级 LLM 直选（Milvus 未连接）━━━
+    memories = self.store.load_all()          # 读所有 .md 文件
     if self._already_surfaced:
-        memories = [m for m in memories if m.file_path not in self._already_surfaced]
+        memories = [m for m in memories if m.name not in self._already_surfaced]
 
     # 构建 manifest（只传 name + description 给 LLM）
     manifest = "\n".join(f"- {m.name}: {m.description}" for m in memories)
-
-    # 调用 LLM 选择
-    response = await client.messages.create(
+    response = await client.messages.create(   # 调 LLM 选
         system="选出最相关的记忆（最多5条）。不确定就不要选。",
         messages=[{"role":"user", "content": f"Query: {query}\n\n{manifest}"}],
     )
-
     selected = json.loads(response_text)["selected_memories"]
     result = [m for m in memories if m.name in selected][:top_k]
 
-    # 标记已展示——本轮不再重复选择
     for m in result:
-        self._already_surfaced.add(m.file_path)
-
+        self._already_surfaced.add(m.name)
     return result
 ```
 
-> 第 1 轮选了 project-architecture 和 user-background，标记进 `_already_surfaced`。第 2 轮 `find_relevant` 自动跳过这两条，从剩余记忆里选新的。确保每轮llm注入的都是新信息，不浪费 token 重复推荐。
+> **两条路径：** Milvus 连上了走向量检索（`search_vector` 内部调 `milvus_store.hybrid_retrieve` 混合检索）；连不上时降级回原来的 LLM 直选。`already_surfaced` 用 `name` 做去重（向量检索返回的 Memory 没有 file_path，只有 name）。
 
 **选择记忆的 System Prompt**（[memory/recall.py:25-31](memory/recall.py#L25-L31)）：
 
@@ -1965,18 +1974,17 @@ class MemoryExtractor:
 
 ---
 
-#### 与 RAG 方案的对比（面试必问）
+#### 向量检索 vs LLM 直选（两条检索路径对比）
 
-| 维度 | RAG (向量检索) | mini-agent (LLM 直选) |
+| 维度 | 向量检索（Milvus，主路径） | LLM 直选（降级路径） |
 |------|---------------|----------------------|
-| **基础设施** | embedding 模型 + 向量数据库 | **零** —— 只有文件系统 |
-| **检索精度** | 语义相似度（可能不准） | **LLM 直接判断**（更准） |
-| **规模瓶颈** | 百万级 | **~500 条**（prompt 长度限制） |
-| **跨语言** | embedding 模型决定 | **LLM 天然多语言** |
-| **成本** | embedding API + 向量 DB 运维 | **LLM 判断成本极低**（一次调用 ~100 tokens） |
-| **实现复杂度** | chunk 策略 + 分块索引 + 检索排序 | **100 行 Python** |
+| **基础设施** | embedding 模型 + Milvus | 零（文件系统） |
+| **检索方式** | BGE-M3 稠密 + BM25 稀疏混合，RRF 融合 | LLM 读 manifest 直接挑 |
+| **规模瓶颈** | 万级以上 | ~500 条（prompt 长度限制） |
+| **精度** | 语义相似 + 关键词匹配 | LLM 直接判断 |
+| **触发条件** | Milvus 已连接 | Milvus 未连接（降级） |
 
-> **何时该引入 RAG？** 当记忆数量超过 500 条，manifest 长度超过 LLM context window 的 10% 时。在此之前，LLM 直选方案在精度、成本和复杂度上都占优。
+> **为什么保留两条路径？** 向量检索解决了 LLM 直选在记忆量大时的 prompt 长度瓶颈，但引入了外部依赖（Milvus + embedding 模型）。保留 LLM 直选作为降级，保证 Milvus 挂了、没网络、模型没下载时，记忆系统依然可用——文件兜底 + 向量检索 + LLM 直选三层，任何一层挂了都能继续工作。
 
 ---
 
@@ -2098,14 +2106,15 @@ Agent Loop 每轮:
 
 ### 8. Session/Dream — 对话记录、恢复、记忆整理 ⭐⭐⭐
 
-**第 8 步：`transcript.py` 每轮 LLM 回复后 JSONL 追加 → `loop.py` 保存转录 → `resume.py` 用户 /resume 时从 JSONL 恢复对话 + 提取 TodoWrite → `recovery.py` 修复孤儿 tool_use → `metadata.py` 管理 index.json → 启动时 `dream.py` 三道门检查 → fork 子 Agent 整理记忆**
+**第 8 步：`transcript.py` 每轮 LLM 回复后双写（JSONL 文件 + Redis）→ `loop.py` 保存转录 → `resume.py` 用户 /resume 时从 Redis（降级 JSONL）恢复对话 + 提取 TodoWrite → `recovery.py` 修复孤儿 tool_use → `metadata.py` 管理 index.json → 启动时 `dream.py` 三道门检查 → fork 子 Agent 整理记忆**
 
 所属文件：`session/transcript.py` — `TranscriptStore.save_transcript()` → `load_transcript()`
+        `session/redis_store.py` — `RedisStore`（短期记忆 Redis 后端）
         `session/resume.py` — `SessionResume.resume()` → `_extract_last_todo_write()`
         `session/dream.py` — `DreamService.should_run()` → `acquire_lock()` → `run_dream()`
         `session/recovery.py` — `repair_transcript()`
 
-`TranscriptStore` 是 JSONL 追加存储——每次 assistant 回复和工具结果后立即写一行 JSON。`SessionResume.resume()` 从 JSONL 倒着扫提取最后一次 TodoWrite 状态和 agent 设置，调 `repair_transcript()` 修复崩溃导致的孤儿 tool_use。`DreamService` 启动时跑三道门（时间>=24h + session>=5 + 无锁），通过后 `acquire_lock()` 获取 PID 锁，fork 子 Agent 执行 4-phase dream。
+`TranscriptStore` 双写存储——每次 assistant 回复和工具结果后，同时写 JSONL 文件 + Redis（连不上 Redis 静默降级回文件）。读时优先 Redis，降级 JSONL。`SessionResume.resume()` 从对话记录倒着扫提取最后一次 TodoWrite 状态和 agent 设置，调 `repair_transcript()` 修复崩溃导致的孤儿 tool_use。`DreamService` 启动时跑三道门（时间>=24h + session>=5 + 无锁），通过后 `acquire_lock()` 获取 PID 锁，fork 子 Agent 执行 4-phase dream。
 
 ---
 
@@ -2113,7 +2122,8 @@ Agent Loop 每轮:
 
 | 组件 | 干什么 | 触发时机 |
 |------|--------|---------|
-| TranscriptStore | 每次 LLM 回复和工具结果后存 JSONL | 每次 assistant 回复后 + 每次工具结果后 |
+| TranscriptStore | 双写对话记录：JSONL 文件 + Redis（读优先 Redis，降级文件） | 每次 assistant 回复后 + 每次工具结果后 |
+| RedisStore | 短期记忆 Redis 后端（Upstash 云服务） | save/load 转录时 |
 | SessionResume | `/resume` 恢复上次对话 + 提取 TodoWrite + agent 设置 | 用户输入 `/resume` 时 |
 | DreamService | 分析历史对话写记忆 | 启动时三道门检查通过 |
 | **repair_transcript** | **崩溃修复：给缺 tool_result 的 tool_use 补占位结果** | **resume 前自动调用** |
@@ -2146,7 +2156,7 @@ if self.transcript_store:
     self.transcript_store.save_transcript(context.messages, meta={...})
 ```
 
-> 工具结果追加后也存。JSONL 文件存在项目根目录下，文件名是 session ID（12 位 hex）。下次 main.py 启动会生成新的 session_id，新建另一个 JSONL。
+> 工具结果追加后也存。`save_transcript` 双写：JSONL 文件（项目根目录，文件名是 session ID）+ Redis（`session:{sid}:messages` 列表，Upstash 云服务）。读时优先 Redis，连不上降级读 JSONL 文件。
 
 ---
 

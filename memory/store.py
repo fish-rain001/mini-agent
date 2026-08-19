@@ -21,6 +21,10 @@ from typing import List, Optional
 
 from .types import Memory, MemoryType, MEMORY_TYPES
 
+# Milvus 向量存储开关（benchmark/测试时设 MILVUS_ENABLED=false 禁用，
+# 避免触发 embedding 模型加载 + 污染真实 Milvus 数据）
+_VECTOR_ENABLED = os.getenv("MILVUS_ENABLED", "true").lower() != "false"
+
 
 class MemoryStore:
     """
@@ -79,21 +83,49 @@ class MemoryStore:
     # ---- 写入 ----
 
     def save(self, memory: Memory) -> str:
-        """保存（创建或更新）一条记忆"""
+        """保存（创建或更新）一条记忆。同时写文件 + 写 Milvus（连不上降级回文件）"""
         self._ensure_dir()
         file_path = self.memory_dir / f"{memory.name}.md"
         file_path.write_text(memory.to_markdown(), encoding="utf-8")
         self._update_index(memory)
+
+        # 尝试写入 Milvus（延迟加载，失败静默降级）
+        if _VECTOR_ENABLED:
+            try:
+                from .milvus_store import get_milvus_store
+                store = get_milvus_store()
+                if store.connected:
+                    store.insert_memory(
+                        memory_id=memory.name,
+                        description=memory.description,
+                        content=memory.content,
+                        memory_type=memory.memory_type,
+                    )
+            except Exception:
+                pass  # Milvus 不可用，文件存储兜底
+
         return str(file_path)
 
     def delete(self, name: str) -> bool:
-        """删除一条记忆"""
+        """删除一条记忆。同时删文件 + 删 Milvus"""
         file_path = self.memory_dir / f"{name}.md"
+        deleted = False
         if file_path.exists():
             file_path.unlink()
             self._rebuild_index()
-            return True
-        return False
+            deleted = True
+
+        # 尝试删除 Milvus 中的记录
+        if _VECTOR_ENABLED:
+            try:
+                from .milvus_store import get_milvus_store
+                store = get_milvus_store()
+                if store.connected:
+                    store.delete_memory(name)
+            except Exception:
+                pass
+
+        return deleted
 
     # ---- 索引管理 ----
 
@@ -135,6 +167,70 @@ class MemoryStore:
     def get_by_type(self, memory_type: MemoryType) -> List[Memory]:
         """按类型过滤"""
         return [m for m in self.load_all() if m.memory_type == memory_type]
+
+    def search_vector(self, query: str, top_k: int = 5) -> List[Memory]:
+        """
+        向量检索（Milvus 混合检索）。
+
+        Milvus 连不上时返回空列表（调用方降级回文件/LLM 直选）。
+        """
+        if not _VECTOR_ENABLED:
+            return []
+        try:
+            from .milvus_store import get_milvus_store
+            store = get_milvus_store()
+            if not store.connected:
+                return []
+            results = store.hybrid_retrieve(query, top_k=top_k)
+            memories = []
+            for r in results:
+                mem = Memory(
+                    name=r.get("memory_id", ""),
+                    description=r.get("description", ""),
+                    content=r.get("content", ""),
+                    memory_type=r.get("memory_type", "project"),
+                )
+                memories.append(mem)
+            return memories
+        except Exception:
+            return []
+
+    def sync_to_milvus(self) -> int:
+        """
+        把 memory/ 目录所有记忆批量同步到 Milvus。
+
+        用于：提取子 Agent 用 Write 工具直接写了 .md 文件（不走 save()），
+        提取完成后批量同步这些文件到 Milvus。
+
+        返回同步的记忆条数。Milvus 不可用时返回 0。
+        """
+        memories = self.load_all()
+        if not memories:
+            return 0
+
+        if not _VECTOR_ENABLED:
+            return 0
+
+        try:
+            from .milvus_store import get_milvus_store
+            store = get_milvus_store()
+            if not store.connected:
+                return 0
+
+            data = [
+                {
+                    "memory_id": m.name,
+                    "description": m.description,
+                    "content": m.content,
+                    "memory_type": m.memory_type,
+                }
+                for m in memories
+            ]
+            if store.insert_memories(data):
+                return len(memories)
+            return 0
+        except Exception:
+            return 0
 
     def __len__(self) -> int:
         return len(self.load_all())

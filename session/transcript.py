@@ -25,6 +25,9 @@ from typing import Dict, List, Optional, Tuple
 # 对齐源码 line 229: MAX_TRANSCRIPT_READ_BYTES = 50 * 1024 * 1024
 MAX_TRANSCRIPT_READ_BYTES = 50 * 1024 * 1024
 
+# Redis 后端开关（benchmark/测试时设 REDIS_ENABLED=false 禁用，避免网络延迟 + 污染真实数据）
+_REDIS_ENABLED = os.getenv("REDIS_ENABLED", "true").lower() != "false"
+
 
 class TranscriptStore:
     """Session 转录存储 —— 对齐 sessionStorage.ts"""
@@ -33,6 +36,20 @@ class TranscriptStore:
         self.project_dir = project_dir  # 公开属性，供 DreamService 使用
         self._session_id: Optional[str] = None
         self._last_saved_count: int = 0  # 已经追加保存的消息条数
+        self._redis = None  # 懒加载 Redis 后端
+
+    def _get_redis(self):
+        """懒加载 Redis 后端。连不上返回 None（降级回文件）"""
+        if not _REDIS_ENABLED:
+            return None
+        if self._redis is None:
+            try:
+                from .redis_store import get_redis_store
+                store = get_redis_store()
+                self._redis = store if store.connected else None
+            except Exception:
+                self._redis = None
+        return self._redis
 
     @property
     def session_id(self) -> str:
@@ -52,7 +69,7 @@ class TranscriptStore:
 
     def save_transcript(self, messages: List[Dict], meta: dict = None, session_id: str = None):
         """
-        保存主 session 转录为 JSONL —— 追加模式。
+        保存主 session 转录 —— 双写：文件（JSONL 追加）+ Redis。
 
         对应 cc-haha fsAppendFile：每条新消息追加一行，已保存的不重复写。
         压缩前的原始消息不会被覆盖——save 只追加新增的消息，不重写旧内容。
@@ -72,8 +89,21 @@ class TranscriptStore:
 
         self._last_saved_count = len(messages)
 
+        # 同时写 Redis（连不上静默降级，文件兜底）
+        redis = self._get_redis()
+        if redis:
+            redis.save_transcript(sid, messages, meta, self._last_saved_count - len(new_messages))
+
     def load_transcript(self, session_id: str) -> Tuple[List[Dict], dict]:
-        """加载转录，返回 (messages, meta)。50MB 硬上限"""
+        """加载转录，返回 (messages, meta)。优先 Redis，降级文件。50MB 硬上限"""
+        # 优先 Redis
+        redis = self._get_redis()
+        if redis:
+            messages, meta = redis.load_transcript(session_id)
+            if messages or meta:
+                return (messages, meta)
+
+        # 降级文件
         path = self._transcript_path(session_id)
         if not os.path.isfile(path):
             return ([], {})
@@ -103,7 +133,7 @@ class TranscriptStore:
         return os.path.join(self.project_dir, sid, "subagents")
 
     def save_agent_transcript(self, agent_id: str, messages: List[Dict], session_id: str = None):
-        """保存子 agent 转录"""
+        """保存子 agent 转录（双写：文件 + Redis）"""
         sid = session_id or self.session_id
         d = self._agent_transcript_dir(sid)
         os.makedirs(d, exist_ok=True)
@@ -112,8 +142,24 @@ class TranscriptStore:
             for msg in messages:
                 f.write(json.dumps(msg, ensure_ascii=False, default=str) + "\n")
 
+        # 同时写 Redis
+        redis = self._get_redis()
+        if redis:
+            redis.save_agent_transcript(sid, agent_id, messages)
+
     def load_agent_transcript(self, agent_id: str, session_id: str = None) -> List[Dict]:
-        path = os.path.join(self._agent_transcript_dir(session_id), f"agent-{agent_id}.jsonl")
+        """加载子 agent 转录（优先 Redis，降级文件）"""
+        sid = session_id or self.session_id
+
+        # 优先 Redis
+        redis = self._get_redis()
+        if redis:
+            messages = redis.load_agent_transcript(sid, agent_id)
+            if messages:
+                return messages
+
+        # 降级文件
+        path = os.path.join(self._agent_transcript_dir(sid), f"agent-{agent_id}.jsonl")
         if not os.path.isfile(path):
             return []
         messages = []
@@ -127,7 +173,15 @@ class TranscriptStore:
     # ---- 列表 ----
 
     def list_sessions(self) -> List[dict]:
-        """列出所有 session 转录"""
+        """列出所有 session 转录（优先 Redis，降级文件）"""
+        # 优先 Redis
+        redis = self._get_redis()
+        if redis:
+            redis_sessions = redis.list_sessions()
+            if redis_sessions:
+                return redis_sessions
+
+        # 降级文件
         sessions = []
         if not os.path.isdir(self.project_dir):
             return sessions

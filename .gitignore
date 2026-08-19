@@ -13,3 +13,10 @@ tests/output/
 .claude/teams/
 .tasks/
 .claude/settings.local.json
+
+# 记忆数据（运行时生成，非代码）
+memory/*.md
+memory/bm25_state.json
+
+# session 转录（运行时生成）
+*.jsonl

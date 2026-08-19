@@ -92,6 +92,13 @@ class MemoryExtractor:
         result = "".join(all_output).strip()
         if result and result != "No new memories to extract.":
             self._extracted_count += 1
+
+        # 提取完成后，把 memory/ 目录同步到 Milvus（子 Agent 用 Write 直接写文件，不走 save()）
+        try:
+            self.store.sync_to_milvus()
+        except Exception:
+            pass  # Milvus 不可用，文件存储兜底
+
         return result
 
     @property

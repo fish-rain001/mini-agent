@@ -59,18 +59,29 @@ class MemoryRecall:
         """
         对应 findRelevantMemories()。
 
-        1. 扫描所有 memory 文件
-        2. 过滤 self._already_surfaced（已展示过的记忆本轮不再选择）
-        3. 调用 LLM 选择最相关的
+        1. 优先向量检索（Milvus 混合检索）
+        2. 向量检索失败（Milvus 未连接）→ 降级回 LLM 直选
+        3. 过滤 self._already_surfaced（已展示过的记忆本轮不再选择）
         4. 将选中的标记为已展示
         5. 返回 memory 对象列表
         """
+        # ---- 路径 1：向量检索（Milvus） ----
+        vector_results = self.store.search_vector(query, top_k=top_k)
+        if vector_results:
+            # 过滤 already_surfaced（用 name，因为 Milvus 结果没有 file_path）
+            fresh = [m for m in vector_results if m.name not in self._already_surfaced]
+            if fresh:
+                for m in fresh:
+                    self._already_surfaced.add(m.name)
+                return fresh[:top_k]
+
+        # ---- 路径 2：降级回 LLM 直选（Milvus 未连接） ----
         memories = self.store.load_all()
         if not memories:
             return []
 
         if self._already_surfaced:
-            memories = [m for m in memories if m.file_path not in self._already_surfaced]
+            memories = [m for m in memories if m.name not in self._already_surfaced]
             if not memories:
                 return []
 
@@ -81,7 +92,7 @@ class MemoryRecall:
         result = [m for m in memories if m.name in set(selected_names)][:top_k]
 
         for m in result:
-            self._already_surfaced.add(m.file_path)
+            self._already_surfaced.add(m.name)
 
         return result
 

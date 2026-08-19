@@ -1,2 +1,9 @@
 anthropic>=0.80.0
 python-dotenv>=1.0.0
+
+# 短期记忆 Redis + 长期记忆 Milvus 向量检索
+redis>=5.0.0
+pymilvus>=2.4.0
+langchain-huggingface>=0.1.0
+sentence-transformers>=3.0.0
+numpy>=1.24.0
