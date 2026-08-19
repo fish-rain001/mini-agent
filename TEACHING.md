@@ -3631,6 +3631,92 @@ LLM 调 `MCP(mcp_server="gateway", mcp_tool="fetch", url="https://example.com")`
 
 ---
 
+#### Git 前置知识（零基础）
+
+worktree 依赖 git，先搞懂 git 基础。
+
+**1. git 是什么**
+
+git 是你电脑上的**本地版本控制工具**，记录代码的每次改动，可以随时回退到任意历史版本。它和 GitHub 完全无关——`git init` 之后你就有版本控制了，不需要联网，不需要上传任何东西。
+
+**2. git 的三个区域**
+
+```
+工作区          --git add-->    暂存区          --git commit-->    仓库
+（你看到的文件）                （这次要提交的）                  （永久历史快照）
+```
+
+- **工作区**：你正在编辑的文件，就是磁盘上的普通文件
+- **暂存区**：你决定"这次提交要包含哪些改动"的中间站
+- **仓库**：`git commit` 后，改动被永久记录成一个历史版本
+
+为什么要有暂存区？因为你可以改 5 个文件，但只提交其中 3 个——先 `git add` 那 3 个，再 `commit`，另外 2 个留到下次。
+
+**3. 文件颜色是什么意思（VS Code 里的 git 状态）**
+
+这是你现在最困惑的。VS Code 左侧文件树里，文件名旁边会有字母和颜色：
+
+| 颜色/字母 | 含义 | 发生了什么 |
+|-----------|------|-----------|
+| 🟢 **U**（绿色） | untracked 未跟踪 | 新文件，git 还不认识它，没提交过 |
+| 🟡 **M**（黄色） | modified 已修改 | 这个文件之前提交过，现在你改了它 |
+| 🔴 **D**（红色） | deleted 已删除 | 这个文件被删掉了 |
+| ⚪ 无标记 | 干净 | 文件和上次提交时一模一样 |
+| 灰色 | 被忽略 | 在 `.gitignore` 里，git 不管它 |
+
+举个例子：
+
+```
+你新建了 demo.py          → 文件名是绿色的 U（git 不认识）
+git add demo.py           → 变成绿色的 A（added，已加入暂存）
+git commit                → 变白，干净了
+
+你改了 main.py            → main.py 变黄色 M（改动了已跟踪文件）
+git commit                → 变白，干净了
+```
+
+**4. 基本命令**
+
+```bash
+git init                  # 把当前目录变成 git 仓库（只做一次）
+git status                # 看哪些文件改了、哪些没提交
+git add 文件名            # 把文件加入暂存区
+git add -A                # 把所有改动加入暂存区
+git commit -m "说明"      # 提交，形成历史版本
+git log --oneline         # 看提交历史
+```
+
+**5. 分支**
+
+```
+master（主分支）:  版本1 --- 版本2 --- 版本3
+                                     \
+worktree/fix-sprint（新分支）:         \--- 修复 bug
+```
+
+每个分支是一条独立的开发线。你在 `worktree/fix-sprint` 分支上改东西，`master` 分支一点不受影响。改完了用 `git merge` 把分支合回 master。
+
+```bash
+git branch              # 列出所有分支（当前分支前有 *）
+git branch 分支名       # 新建分支
+git checkout 分支名     # 切换到某个分支
+git merge 分支名        # 把某分支合并到当前分支
+```
+
+**6. 为什么 worktree 需要 git**
+
+worktree 做的三件事，全靠 git 提供：
+
+```
+1. 复制代码到隔离目录   → git worktree add（git 把仓库检出到新目录）
+2. 两边独立改，互不影响 → 靠分支隔离
+3. 改完合并回来         → git merge
+```
+
+如果项目不是 git 仓库，`git worktree add` 直接报错——因为"复制 + 隔离 + 合并"这套能力是 git 的，不是 worktree 自己写的。
+
+---
+
 #### 两个层面的实现
 
 | 层面 | 文件 | 干什么 |
@@ -3772,70 +3858,110 @@ Turn 6: 用户说 "这个方向不对，重来"
         → branch 和 worktree 保留，用户可以手动合并
 ```
 
-#### 具体例子：fix-sprint 的 worktree 文件怎么来的
+#### 运行时场景：Agent 用 worktree 完成任务
 
-**关键区别：真实 git 仓库 vs demo 非 git 仓库。**
+worktree 不是开发者手动敲命令用的，是 **Agent 在运行时通过工具自动调用**的。完整流程：
 
-你的 mini-agent 项目**不是 git 仓库**（`git worktree` 会报错），所以 `demo_full_workflow.py` 里 worktree 的文件不是 `git worktree add` 生成的，而是手动模拟的。两种方式对比：
+```
+用户对 mini-agent 说: "帮我修一下注册相关的几个 bug"
 
-| | 真实 git 仓库 | demo（非 git） |
-|---|---|---|
-| **生成方式** | `git worktree add .claude/worktrees/{name}` | 手动 `shutil.copy2()` + `open().write()` |
-| **文件来源** | git 自动拷贝整个仓库所有文件 | 手动指定拷贝哪些文件 |
-| **分支** | 真正的 git 分支 | 无（只是目录） |
-| **merge** | `git merge` 真合并 | 手动对比文件 |
+第 1 轮 — LLM 决定开隔离区:
+  LLM 想: "要改多个文件，先开个 worktree 隔离，避免污染当前代码"
+  → 返回 tool_use: EnterWorktree(name="fix-sprint")
 
-**demo 里 worktree 的文件分两类：**
+AgentLoop 执行 EnterWorktreeTool.call():
+  → create_worktree_for_session(slug="fix-sprint")
+  → 内部执行 git worktree add -b worktree/fix-sprint .claude/worktrees/fix-sprint
+  → cwd 切到 .claude/worktrees/fix-sprint/
+
+第 2-5 轮 — LLM 在隔离区里修 bug:
+  → Read("config.py") → 发现 API_KEY 配错了
+  → Edit("config.py", old="sk-test-broken", new="sk-live")
+  → Edit("src/auth.py") → 加输入验证
+  → Bash("python -m pytest") → 测试通过
+
+第 6 轮 — LLM 完成，退出隔离区:
+  → ExitWorktree(action="keep")
+  → cwd 切回主目录
+  → 告诉用户: "3 个 bug 已修复，代码在 worktree/fix-sprint 分支"
+```
+
+**关键：这是 LLM 驱动的，不是开发者驱动的。** 用户只说"修一下 bug"，LLM 自己判断"需要隔离"，自己调 `EnterWorktree` 工具，框架自动执行 `git worktree add`，然后 LLM 在隔离区里 Read/Edit 修代码。整个过程用户看不到任何 git 命令。
+
+---
+
+#### 隔离区里发生了什么（文件从哪来）
+
+**前提：项目已经是 git 仓库**（`git init` + 首次 commit）。worktree 是 git 功能，所以必须先有仓库。
+
+执行 `EnterWorktree(name="fix-sprint")` 后：
+
+```
+$ git worktree list
+E:/.../mini-agent                                     cd625f0 [master]
+E:/.../mini-agent/.claude/worktrees/fix-sprint       cd625f0 [worktree/fix-sprint]
+
+$ git branch
+* master
++ worktree/fix-sprint
+```
+
+**worktree 目录里的文件分三类：**
 
 ```
 .claude/worktrees/fix-sprint/
-├── config.py          ← 第 2 类：新建的 bug 文件
-├── main.py            ← 第 1 类：拷贝的项目文件
-├── agent/loop.py      ← 第 1 类：拷贝的项目文件
+├── main.py            ← 第 1 类：git 自动检出（仓库里已有的文件）
+├── agent/loop.py      ← 第 1 类
+├── TEACHING.md        ← 第 1 类
+├── tools/...          ← 第 1 类
+├── config.py          ← 第 2 类：demo 埋的 bug 文件（Agent 修复的目标）
 ├── src/
-│   ├── auth.py        ← 第 2 类：新建的 bug 文件
-│   └── email.py       ← 第 2 类：新建的 bug 文件
-└── tools/
-    ├── agent_tool.py  ← 第 1 类：拷贝的项目文件
-    ├── base.py        ← 第 1 类
-    ├── mailbox.py     ← 第 1 类
-    └── send_message.py← 第 1 类
+│   ├── auth.py        ← 第 2 类：bug 文件
+│   └── email.py       ← 第 2 类：bug 文件
+└── .claude/
+    ├── mailbox/       ← 第 3 类：Agent 通信数据（在 worktree 里！）
+    ├── .tasks/        ← 第 3 类：任务文件（在 worktree 里！）
+    └── teams/         ← 第 3 类：团队配置（在 worktree 里！）
 ```
 
-**第 1 类：拷贝的项目文件**（[demo_full_workflow.py](demo_full_workflow.py) Step 1）：
+**第 1 类：git 自动检出。** `git worktree add` 把仓库 master 分支的所有文件完整检出到 worktree 目录。你不用管拷哪些文件——git 整个仓库都搬过去。
 
-```python
-files_to_copy = ["main.py", "agent/loop.py", "tools/base.py",
-                 "tools/mailbox.py", "tools/agent_tool.py",
-                 "tools/send_message.py"]
-for f in files_to_copy:
-    shutil.copy2(os.path.join(project_dir, f),   # 从项目根目录
-                 os.path.join(worktree_dir, f))  # 拷到 worktree
-```
+**第 2 类：Agent 修复的目标文件。** demo 在 worktree 里埋了 3 个 bug 文件（`config.py`、`src/auth.py`、`src/email.py`），Agent 抢到任务后 Read/Edit 它们。
 
-这些是 Agent 干活需要的工具代码——Worker 在 worktree 里跑，得能用 Read/Edit 等工具。
-
-**第 2 类：新建的 bug 文件**（Step 1 后半段）：
-
-```python
-# 待修复的 "bug" 文件，现场写出来的
-with open(os.path.join(worktree_dir, "config.py"), "w") as f:
-    f.write("PORT = 3000\nAPI_KEY = 'sk-test-broken'\n")
-with open(os.path.join(worktree_dir, "src", "auth.py"), "w") as f:
-    f.write("def login(user, pwd):\n    return check_creds(user, pwd)\n")
-```
-
-这三个是"故意埋的 bug"，Worker 抢到任务后会读它们、改它们。
-
-**Worker 修复后，worktree 文件被改写：**
+**第 3 类：运行时协调数据。** mailbox（Agent 通信）、`.tasks`（任务）、teams（团队）这些是 Agent 干活时产生的数据，**跟着 worktree 走**——Agent 在 worktree 里工作，这些数据就生成在 worktree 的 `.claude/` 里，而不是主目录。
 
 ```
-config.py:  API_KEY = 'sk-test-broken'  →  'sk-live'
-src/auth.py: 加了输入验证
-src/email.py: SMTP_PORT = 25  →  587
+主目录 .claude/           worktree .claude/
+├── agents/    ← 配置      ├── agents/    ← git 检出
+├── hooks/     ← 配置      ├── hooks/     ← git 检出
+├── skills/    ← 配置      ├── skills/    ← git 检出
+├── worktrees/ ← 入口      ├── mailbox/   ← 运行时数据 ✅
+                          ├── .tasks/    ← 运行时数据 ✅
+                          └── teams/     ← 运行时数据 ✅
 ```
 
-> **核心价值：** Worker 读的是 worktree 里的副本，改的也是副本。项目根目录的 `config.py`（如果有的话）纹丝不动。改坏了直接删 worktree 目录，什么都没发生过。改对了手动把 worktree 里的修复同步回主目录。
+> **关键：主目录永远干净。** 配置类文件（agents/hooks/skills）在主目录，运行时数据（mailbox/tasks/teams）在 worktree 里。Agent 干完活，整个 worktree 目录（含它的 mailbox/tasks/teams）可以一起删掉，主目录不受任何影响。
+
+**Agent 干完活后：**
+
+```
+主目录（master 分支）:  没有 config.py 改动，没有 mailbox，没有 .tasks，什么都没变
+worktree（worktree/fix-sprint 分支）:  有修复后的 config.py/auth.py/email.py + 完整的 mailbox/tasks/teams
+```
+
+---
+
+#### 完整的 git 流程
+
+```
+1. 主仓库: master 分支，代码干净
+2. LLM 调 EnterWorktree → git worktree add → 检出副本 + 开新分支 worktree/fix-sprint
+3. LLM 在 worktree 里修 bug → 改动都在 worktree/fix-sprint 分支
+4. 用户满意 → git merge worktree/fix-sprint（合回 master）
+   用户不满意 → git worktree remove + git branch -D（全删，master 无影响）
+```
+
+> **核心价值：** master 分支从头到尾纹丝不动。Agent 修 bug、跑测试、改文件，全在 worktree 副本里。改坏了 `git worktree remove` 删掉，什么都没发生过。改对了 `git merge` 合回主分支。隔离 = 让 Agent 随便折腾，不影响你稳定的代码。
 
 ---
 

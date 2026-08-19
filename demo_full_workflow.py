@@ -42,31 +42,53 @@ async def demo():
     print()
 
     # ═══════════════════════════════════════════════════════════════
-    # Step 0: 清理旧数据（保证每次跑都是干净状态）
+    # Step 0: 清理旧的 worktree（保证每次跑都是干净状态）
+    # 注意：mailbox/tasks 等运行时数据在 worktree 里，跟着 worktree 一起删
     # ═══════════════════════════════════════════════════════════════
-    mailbox_dir = os.path.join(project_dir, ".claude", "mailbox")
-    tasks_dir = os.path.join(project_dir, ".tasks")
-    worktree_dir = os.path.join(project_dir, ".claude", "worktrees", "fix-sprint")
-    for d in [mailbox_dir, tasks_dir, worktree_dir]:
-        if os.path.isdir(d):
-            shutil.rmtree(d)
-        os.makedirs(d, exist_ok=True)
+    import subprocess
+    subprocess.run(["git", "worktree", "prune"], cwd=project_dir,
+                   capture_output=True)
+    # 找到所有 fix-sprint 开头的 worktree，逐个删除
+    wt_list = subprocess.run(["git", "worktree", "list", "--porcelain"],
+                             cwd=project_dir, capture_output=True, text=True)
+    for line in wt_list.stdout.split("\n"):
+        if line.startswith("worktree ") and "fix-sprint" in line:
+            path = line.split(" ", 1)[1]
+            subprocess.run(["git", "worktree", "remove", "--force", path],
+                           cwd=project_dir, capture_output=True)
+    # 删除所有 fix-sprint 开头的分支
+    branch_list = subprocess.run(["git", "branch"], cwd=project_dir,
+                                 capture_output=True, text=True)
+    for line in branch_list.stdout.split("\n"):
+        line = line.strip().lstrip("* ")
+        if line.startswith("worktree/fix-sprint"):
+            subprocess.run(["git", "branch", "-D", line],
+                           cwd=project_dir, capture_output=True)
 
     # ═══════════════════════════════════════════════════════════════
-    # Step 1: 创建 Worktree 隔离区（拷贝项目文件进去）
+    # Step 1: 用真正的 git worktree 创建隔离区
     # ═══════════════════════════════════════════════════════════════
-    step_header(1, "创建 Worktree 隔离区")
+    step_header(1, "git worktree add 创建隔离区")
 
-    files_to_copy = ["main.py", "agent/loop.py", "tools/base.py", "tools/mailbox.py",
-                     "tools/agent_tool.py", "tools/send_message.py"]
-    for f in files_to_copy:
-        src = os.path.join(project_dir, f)
-        dst = os.path.join(worktree_dir, f)
-        if os.path.isfile(src):
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy2(src, dst)
+    from utils.worktree import create_worktree_for_session
 
-    # 待修复的 "bug" 文件
+    # 切到项目根目录，调用真正的 worktree 创建
+    os.chdir(project_dir)
+    session = await create_worktree_for_session(
+        session_id="demo-session",
+        slug="fix-sprint",
+    )
+    worktree_dir = session.worktree_path
+    worktree_branch = session.worktree_branch
+
+    print(f"  隔离区: {worktree_dir}")
+    print(f"  分支: {worktree_branch}")
+    print(f"  git worktree 自动检出了仓库所有文件:")
+    for root, dirs, files in os.walk(worktree_dir):
+        for f in sorted(files):
+            print(f"    {os.path.relpath(os.path.join(root, f), worktree_dir)}")
+
+    # 在 worktree 里埋 bug 文件（git 仓库里没有这些文件，是任务要修的目标）
     with open(os.path.join(worktree_dir, "config.py"), "w") as f:
         f.write("PORT = 3000\nDEBUG = True\nAPI_KEY = 'sk-test-broken'\n")
     os.makedirs(os.path.join(worktree_dir, "src"), exist_ok=True)
@@ -74,11 +96,7 @@ async def demo():
         f.write("def login(user, pwd):\n    return check_creds(user, pwd)\n")
     with open(os.path.join(worktree_dir, "src", "email.py"), "w") as f:
         f.write("SMTP_HOST = 'localhost'\nSMTP_PORT = 25\n")
-
-    print(f"  隔离区: {worktree_dir}")
-    for root, dirs, files in os.walk(worktree_dir):
-        for f in files:
-            print(f"    {os.path.relpath(os.path.join(root, f), worktree_dir)}")
+    print(f"\n  埋了 3 个 bug 文件（Worker 的任务目标）: config.py, src/auth.py, src/email.py")
 
     # ═══════════════════════════════════════════════════════════════
     # Step 2: 初始化 Mailbox
@@ -86,7 +104,7 @@ async def demo():
     step_header(2, "初始化 Mailbox")
 
     from tools.mailbox import init_mailbox, get_mailbox
-    mailbox = init_mailbox(project_dir)
+    mailbox = init_mailbox(worktree_dir)
     mailbox.register_agent("main")
     print(f"  mailbox 目录: {mailbox.mailbox_dir}")
     print(f"  已注册: {mailbox.list_agents()}")
@@ -97,7 +115,7 @@ async def demo():
     step_header(3, "Lead 投放修复任务到 .tasks/")
 
     from tasks.task_list import TaskList
-    tl = TaskList(project_dir)
+    tl = TaskList(worktree_dir)
 
     t1 = tl.create_task(
         subject="Fix API_KEY in config.py",
@@ -131,8 +149,8 @@ async def demo():
     ctx1 = ToolUseContext(working_dir=worktree_dir)
     ctx1.extra["agent_name"] = worker1
 
-    list_tool = TaskListTool(project_dir=project_dir)
-    update_tool = TaskUpdateTool(project_dir=project_dir)
+    list_tool = TaskListTool(project_dir=worktree_dir)
+    update_tool = TaskUpdateTool(project_dir=worktree_dir)
 
     result = await list_tool.call({"filter": "available"}, ctx1)
     print(f"  Worker-001 扫描可用任务:")
@@ -276,18 +294,25 @@ async def demo():
     # ═══════════════════════════════════════════════════════════════
     step_header(None, "生成的文件")
 
-    print(f"\n  .claude/worktrees/fix-sprint/")
+    # 运行时数据都在 worktree 里
+    mailbox_dir = mailbox.mailbox_dir
+    tasks_dir = tl.tasks_dir
+
+    print(f"\n  worktree: {worktree_dir}")
     for root, dirs, files in os.walk(worktree_dir):
         for f in sorted(files):
-            print(f"    {os.path.relpath(os.path.join(root, f), worktree_dir)}")
+            rel = os.path.relpath(os.path.join(root, f), worktree_dir)
+            if rel.startswith((".git", "__pycache__")):
+                continue
+            print(f"    {rel}")
 
-    print(f"\n  .claude/mailbox/")
+    print(f"\n  mailbox: {mailbox_dir}")
     for fname in sorted(os.listdir(mailbox_dir)):
         fp = os.path.join(mailbox_dir, fname)
         size = os.path.getsize(fp)
         print(f"    {fname} ({size} bytes)")
 
-    print(f"\n  .tasks/")
+    print(f"\n  tasks: {tasks_dir}")
     for fname in sorted(os.listdir(tasks_dir)):
         print(f"    {fname}")
 
