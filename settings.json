@@ -43,7 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python .claude/hooks/permission_request.py",
+            "command": "python E:/xqtd/cc-haha-main/mini-agent/.claude/hooks/permission_request.py",
             "timeout": 10
           }
         ]

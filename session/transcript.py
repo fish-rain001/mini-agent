@@ -92,7 +92,9 @@ class TranscriptStore:
         # 同时写 Redis（连不上静默降级，文件兜底）
         redis = self._get_redis()
         if redis:
-            redis.save_transcript(sid, messages, meta, self._last_saved_count - len(new_messages))
+            redis.save_transcript(sid, messages, meta,
+                                  self._last_saved_count - len(new_messages),
+                                  project_dir=self.project_dir)
 
     def load_transcript(self, session_id: str) -> Tuple[List[Dict], dict]:
         """加载转录，返回 (messages, meta)。优先 Redis，降级文件。50MB 硬上限"""
@@ -173,11 +175,11 @@ class TranscriptStore:
     # ---- 列表 ----
 
     def list_sessions(self) -> List[dict]:
-        """列出所有 session 转录（优先 Redis，降级文件）"""
-        # 优先 Redis
+        """列出当前项目（working_dir）的 session（优先 Redis，降级文件）"""
+        # 优先 Redis（按 project_dir 过滤，对齐 cc-haha-main：项目 = 工作目录）
         redis = self._get_redis()
         if redis:
-            redis_sessions = redis.list_sessions()
+            redis_sessions = redis.list_sessions(project_dir=self.project_dir)
             if redis_sessions:
                 return redis_sessions
 

@@ -78,8 +78,8 @@ def build_everything(config: Config):
     if loaded:
         print(f"[Loaded {len(loaded)} CLAUDE.md files: {', '.join(f.path for f in loaded[:5])}]")
 
-    # ---- Memory ----
-    memory_store = MemoryStore("memory")
+    # ---- Memory（跟随 working_dir，对齐其他组件） ----
+    memory_store = MemoryStore(os.path.join(config.working_dir, "memory"))
 
     # ---- Skills ----
     skill_loader = SkillLoader(config.full_skills_dir)
@@ -91,6 +91,10 @@ def build_everything(config: Config):
     task_store = TaskStore()
     task_runner = TaskRunner(task_store)
     task_poller = TaskPoller(task_store)
+
+    # 任务输出目录跟随 working_dir（而非全局系统 temp）
+    from tasks.disk_output import set_task_output_working_dir
+    set_task_output_working_dir(config.working_dir)
 
     # ---- Mailbox（Agent 间通信） ----
     from tools.mailbox import init_mailbox
@@ -212,6 +216,83 @@ def build_everything(config: Config):
 # 运行模式
 # ================================================================
 
+def _format_time(mtime) -> str:
+    """把时间戳（秒）格式化成可读字符串"""
+    try:
+        from datetime import datetime
+        return datetime.fromtimestamp(float(mtime)).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return "未知时间"
+
+
+def _handle_resume(user_input: str, session_resume) -> None:
+    """
+    处理 /resume 命令（对齐 cc-haha-main：项目 = 工作目录）。
+
+    - /resume             → 列出当前项目（working_dir）的所有会话
+    - /resume <编号>      → 恢复对应编号的会话
+    - /resume <关键词>    → 模糊匹配 goal，恢复第一个匹配的会话
+    """
+    args = user_input.split(maxsplit=1)
+    sessions = session_resume.list_sessions()
+
+    # /resume 不带参数 → 列出所有会话
+    if len(args) == 1:
+        if not sessions:
+            print("[当前项目没有可恢复的对话]")
+            return
+        print("\n可恢复的对话（当前项目，按时间倒序）:")
+        print("-" * 74)
+        for i, s in enumerate(sessions, 1):
+            goal = (s.get("goal", "") or "(无标题)")[:48]
+            t = _format_time(s.get("mtime", 0))
+            count = s.get("message_count", 0)
+            print(f"  [{i}] {goal:<48s} {t}  {count} 条消息")
+        print("-" * 74)
+        print("输入 /resume <编号> 恢复，如 /resume 1；或 /resume <关键词> 搜索")
+        return
+
+    # /resume <参数>
+    target = args[1].strip()
+    if not sessions:
+        print("[当前项目没有可恢复的对话]")
+        return
+
+    # 数字 → 按编号
+    if target.isdigit():
+        idx = int(target) - 1
+        if 0 <= idx < len(sessions):
+            sid = sessions[idx]["id"]
+        else:
+            print(f"[无效编号: {target}，共 {len(sessions)} 个对话]")
+            return
+    else:
+        # 关键词 → 模糊匹配 goal
+        matches = [s for s in sessions
+                   if target.lower() in (s.get("goal", "") or "").lower()]
+        if not matches:
+            print(f"[没有匹配 '{target}' 的对话]")
+            return
+        sid = matches[0]["id"]
+
+    # 恢复
+    result = session_resume.resume(sid)
+    if result and not result.get("error"):
+        print(f"[Resumed session {sid}]")
+        todos = result.get("todos", [])
+        agent = result.get("agent_setting", {})
+        if todos:
+            print(f"  Task progress: {len(todos)} items")
+            for t in todos[-5:]:
+                if isinstance(t, dict):
+                    print(f"    [{t.get('status', '?')}] {t.get('content', '')[:80]}")
+        if agent:
+            print(f"  Agent: {agent.get('agent_type', 'default')} / {agent.get('model', 'default')}")
+    else:
+        err = result.get("error", "未知错误") if result else "未知错误"
+        print(f"[恢复失败: {err}]")
+
+
 async def run_interactive(config: Config):
     """交互模式 —— 持续对话"""
     loop, registry, memory_store, task_store, dream_service, session_resume, extract_memories = build_everything(config)
@@ -250,25 +331,23 @@ async def run_interactive(config: Config):
             print("Goodbye!")
             break
 
-        # 对应 cc-haha: /resume 命令恢复上次对话
-        if user_input.lower() == "/resume":
-            latest = session_resume.get_latest()
-            if latest and not latest.get("error"):
-                sid = latest["session_id"]
-                todos = latest.get("todos", [])
-                agent = latest.get("agent_setting", {})
-                print(f"[Resumed session {sid}]")
-                if todos:
-                    print(f"  Task progress: {len(todos)} items")
-                    for t in todos[-5:]:
-                        if isinstance(t, dict):
-                            print(f"    [{t.get('status', '?')}] {t.get('content', '')[:80]}")
-                if agent:
-                    print(f"  Agent: {agent.get('agent_type', 'default')} / {agent.get('model', 'default')}")
-                continue
-            else:
-                print("[No previous session to resume]")
-                continue
+        # 对应 cc-haha: /resume 命令恢复对话（列出当前项目会话，支持编号/关键词选择）
+        if user_input.lower() == "/resume" or user_input.lower().startswith("/resume "):
+            _handle_resume(user_input, session_resume)
+            continue
+
+        # ---- 多行输入：非命令的普通文本，继续读直到空行结束 ----
+        if not user_input.startswith("/"):
+            lines = [user_input]
+            while True:
+                try:
+                    nxt = input("... ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    break
+                if not nxt:
+                    break  # 空行 = 结束输入
+                lines.append(nxt)
+            user_input = "\n".join(lines)
 
         print()
         async for chunk in loop.run(user_input):

@@ -450,8 +450,10 @@ class AgentLoop:
         超过 max_chars 的 tool_result 持久化到临时文件，
         用文件路径替换原始内容。
         """
-        import tempfile
-        tmpdir = tempfile.gettempdir()
+        # 跟随 working_dir 的项目临时目录（而非全局系统 temp，避免跨项目冲突）
+        import os
+        tmpdir = os.path.join(self.config.working_dir, ".claude", "tmp")
+        os.makedirs(tmpdir, exist_ok=True)
 
         result = []
         for msg in messages:

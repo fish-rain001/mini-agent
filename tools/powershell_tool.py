@@ -253,9 +253,8 @@ class PowerShellTool(Tool):
         self, command: str, description: str, timeout_ms: int, context
     ) -> ToolResult:
         """对应 PowerShellTool 的后台执行路径"""
-        import tempfile
-
-        output_dir = os.path.join(tempfile.gettempdir(), "mini-agent-ps-tasks")
+        # 跟随 working_dir 的项目临时目录（而非全局系统 temp）
+        output_dir = os.path.join(context.working_dir, ".claude", "tmp", "ps-tasks")
         os.makedirs(output_dir, exist_ok=True)
 
         import hashlib

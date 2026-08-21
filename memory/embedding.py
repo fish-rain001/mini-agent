@@ -49,8 +49,8 @@ class EmbeddingService:
         self._sum_token_len = 0
         self._avg_doc_len = 1.0
 
-        # 状态持久化路径
-        self._state_path = state_path or vector_config.BM25_STATE_PATH
+        # 状态持久化路径（跟随 memory 目录，由 MemoryStore 设置）
+        self._state_path = state_path or vector_config.get_bm25_state_path()
 
         # 加载持久化状态
         self._load_state()

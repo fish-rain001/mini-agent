@@ -197,7 +197,8 @@ class ReadMcpResourceTool(Tool):
                         mime_type = c.get("mimeType", "application/octet-stream")
                         ext = _mime_to_ext(mime_type)
 
-                        persist_dir = os.path.join(tempfile.gettempdir(), "mini-agent-mcp")
+                        # 跟随 working_dir 的项目临时目录（而非全局系统 temp）
+                        persist_dir = os.path.join(context.working_dir, ".claude", "tmp", "mcp")
                         os.makedirs(persist_dir, exist_ok=True)
                         persist_path = os.path.join(
                             persist_dir,

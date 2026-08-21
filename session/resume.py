@@ -23,9 +23,9 @@ def _extract_last_todo_write(messages: List[dict]) -> List[dict]:
     """
     for i in range(len(messages) - 1, -1, -1):
         msg = messages[i]
-        if msg.get("type") != "assistant":
+        if msg.get("role") != "assistant":
             continue
-        content = msg.get("message", {}).get("content", [])
+        content = msg.get("content", [])
         if not isinstance(content, list):
             continue
         for block in content:

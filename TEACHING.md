@@ -2116,6 +2116,8 @@ Agent Loop 每轮:
 
 `TranscriptStore` 双写存储——每次 assistant 回复和工具结果后，同时写 JSONL 文件 + Redis（连不上 Redis 静默降级回文件）。读时优先 Redis，降级 JSONL。`SessionResume.resume()` 从对话记录倒着扫提取最后一次 TodoWrite 状态和 agent 设置，调 `repair_transcript()` 修复崩溃导致的孤儿 tool_use。`DreamService` 启动时跑三道门（时间>=24h + session>=5 + 无锁），通过后 `acquire_lock()` 获取 PID 锁，fork 子 Agent 执行 4-phase dream。
 
+> **核心设计：项目 = 工作目录。** session 按 `project_dir`（= working_dir）分组——你在哪个目录启动 mini-agent，session 就归到哪个目录，Redis 的 meta 里记录 `project_dir` 字段。`/resume` 只列当前目录的会话，换目录 = 换项目。这是对齐 cc-haha-main 的设计（`~/.claude/projects/<cwd>/` 按目录分 session）。
+
 ---
 
 #### 五个组件的分工
@@ -2124,12 +2126,32 @@ Agent Loop 每轮:
 |------|--------|---------|
 | TranscriptStore | 双写对话记录：JSONL 文件 + Redis（读优先 Redis，降级文件） | 每次 assistant 回复后 + 每次工具结果后 |
 | RedisStore | 短期记忆 Redis 后端（Upstash 云服务） | save/load 转录时 |
-| SessionResume | `/resume` 恢复上次对话 + 提取 TodoWrite + agent 设置 | 用户输入 `/resume` 时 |
+| SessionResume | `/resume` 列出当前项目会话 + 按编号/关键词恢复 + 提取 TodoWrite + agent 设置 | 用户输入 `/resume` 时 |
 | DreamService | 分析历史对话写记忆 | 启动时三道门检查通过 |
 | **repair_transcript** | **崩溃修复：给缺 tool_result 的 tool_use 补占位结果** | **resume 前自动调用** |
 | **SessionMetadata** | **sessions/index.json 管理：标题、标签、工作目录、父子关系** | **新 session 开始时 + 每次保存转录时** |
 
 > 新增组件用 **粗体** 标注。
+
+---
+
+#### 运行时文件路径统一：所有数据跟随项目目录
+
+
+
+```
+项目目录（working_dir）
+├── memory/                    ← 记忆文件 + MEMORY.md + bm25_state.json
+├── sessions/                  ← 会话元数据 index.json
+├── .claude/
+│   ├── mailbox/               ← Agent 通信
+│   ├── teams/                 ← 团队配置
+│   ├── worktrees/             ← 隔离区
+│   └── tmp/                   ← 临时文件（tool_result/task输出/ps/mcp）
+└── <sessionId>.jsonl          ← 会话转录
+```
+
+
 
 ---
 
@@ -2202,26 +2224,46 @@ sessions/
 
 ---
 
-#### 第 3 步：/resume 时先修复崩溃损伤，再提取状态
+#### 第 3 步：/resume 列出当前项目的会话 + 按编号/关键词恢复
 
-[main.py](main.py#L232-L248) — `/resume` 命令处理：
+**核心设计：项目 = 工作目录。** session 按 `project_dir`（= working_dir）分组——你在哪个目录启动 mini-agent，session 就归到哪个目录。`/resume` 只列出**当前目录**的会话，换目录就是换项目。
+
+[main.py](main.py) — `_handle_resume()` 处理：
+
+```
+> /resume                          → 列出当前项目的会话（按时间倒序）
+
+可恢复的对话（当前项目，按时间倒序）:
+--------------------------------------------------------------------------
+  [1] 研究向量数据库   2026-08-19 23:36  3 条消息
+  [2] 修登录bug       2026-08-18 10:00  12 条消息
+--------------------------------------------------------------------------
+输入 /resume <编号> 恢复，如 /resume 1；或 /resume <关键词> 搜索
+
+> /resume 1          → 恢复第 1 个
+> /resume 向量        → 模糊匹配"向量"，恢复第一个匹配的
+```
 
 ```python
-if user_input.lower() == "/resume":
-    latest = session_resume.get_latest()  # 内部自动调用 repair_transcript()
-    if latest and not latest.get("error"):
-        sid = latest["session_id"]
-        todos = latest.get("todos", [])     # 从 transcript 倒着找最后一个 TodoWrite
-        agent = latest.get("agent_setting", {})  # agent type + model
-        print(f"[Resumed session {sid}]")
-        if todos:
-            for t in todos[-5:]:
-                print(f"    [{t.get('status')}] {t.get('content', '')[:80]}")
+def _handle_resume(user_input, session_resume):
+    sessions = session_resume.list_sessions()   # 已按 project_dir 过滤
+
+    if "/resume" == user_input:                 # 无参数 → 列出列表
+        打印编号 + goal + 时间 + 消息数
+        return
+
+    target = 参数部分
+    if target.isdigit():                        # 数字 → 按编号
+        sid = sessions[int(target) - 1]["id"]
+    else:                                       # 关键词 → 模糊匹配 goal
+        sid = [s for s in sessions if target in s["goal"]][0]["id"]
+
+    result = session_resume.resume(sid)          # 内部自动 repair + 提取状态
 ```
 
 > `/resume` 做三件事：**① 修复崩溃损伤** → **② 恢复任务进度** → **③ 恢复 agent 设置**。
 
-**① 修复崩溃损伤**（[session/recovery.py](session/recovery.py)）——`get_latest()` 内部自动调用：
+**① 修复崩溃损伤**（[session/recovery.py](session/recovery.py)）——`resume()` 内部自动调用：
 
 ```python
 def repair_transcript(messages):
@@ -2260,7 +2302,7 @@ def _extract_last_todo_write(messages):
   [pending]     跑单元测试
   ← 用户一眼就知道上次做到哪了，不需要问"刚才我们在干嘛来着"
 ```
-
+.tasks/ = 存放多 Agent 任务池，多 Agent 场景下，Lead 投放一堆任务，Worker 自主抢任务并行执行
 ---
 
 #### 第 4 步：main.py 启动时检查 DreamService

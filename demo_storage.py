@@ -9,6 +9,7 @@
 
 import sys
 import os
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -21,9 +22,12 @@ def demo_session_redis():
 
     from session.transcript import TranscriptStore
 
-    store = TranscriptStore(".")
+    # 用临时目录模拟项目目录，避免污染 mini-agent 目录
+    tmpdir = tempfile.mkdtemp(prefix="demo-project-")
+    store = TranscriptStore(tmpdir)
     sid = store.new_session()
     print(f"  session id: {sid}")
+    print(f"  项目目录（临时）: {tmpdir}")
 
     # 模拟一段对话
     messages = [
@@ -51,7 +55,9 @@ def demo_memory_milvus():
     from memory.store import MemoryStore
     from memory.types import Memory
 
-    store = MemoryStore("memory")
+    # 用临时目录，避免污染 mini-agent/memory/ 目录
+    tmpdir = tempfile.mkdtemp(prefix="demo-memory-")
+    store = MemoryStore(tmpdir)
 
     # 保存几条真实记忆
     memories = [

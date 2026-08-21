@@ -38,6 +38,9 @@ class MemoryStore:
     def __init__(self, memory_dir: str):
         self.memory_dir = Path(memory_dir)
         self._ensure_dir()
+        # BM25 状态跟随 memory 目录（而非包目录）
+        from . import vector_config
+        vector_config.set_bm25_state_dir(self.memory_dir)
 
     def _ensure_dir(self):
         self.memory_dir.mkdir(parents=True, exist_ok=True)

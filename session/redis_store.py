@@ -60,10 +60,13 @@ class RedisStore:
     # ---- 主 session 转录 ----
 
     def save_transcript(self, sid: str, messages: List[Dict],
-                        meta: dict = None, last_saved_count: int = 0) -> bool:
+                        meta: dict = None, last_saved_count: int = 0,
+                        project_dir: str = "") -> bool:
         """
         保存主 session 转录到 Redis List（追加模式）。
         只追加 last_saved_count 之后的新消息。
+
+        project_dir：项目目录（cwd），用于按项目分组检索 session。
         """
         if not self._client:
             return False
@@ -73,7 +76,9 @@ class RedisStore:
             if new_messages:
                 self._client.rpush(key, *[json.dumps(m, ensure_ascii=False, default=str)
                                           for m in new_messages])
-            if meta:
+            if meta is not None:
+                # 记录项目目录，供 list_sessions 按项目过滤
+                meta["project_dir"] = project_dir
                 self._client.set(f"session:{sid}:meta",
                                  json.dumps(meta, ensure_ascii=False, default=str))
             # 记录 session 到 sorted set（score=mtime 用整数秒）
@@ -125,8 +130,13 @@ class RedisStore:
 
     # ---- 列表 ----
 
-    def list_sessions(self) -> List[dict]:
-        """列出所有 session（按 mtime 倒序）"""
+    def list_sessions(self, project_dir: str = None) -> List[dict]:
+        """
+        列出 session（按 mtime 倒序）。
+
+        project_dir 不为空时，只列出该项目的 session（对齐 cc-haha-main：
+        项目 = 工作目录，session 按 cwd 分组）。
+        """
         if not self._client:
             return []
         try:
@@ -136,6 +146,9 @@ class RedisStore:
             for sid in session_ids:
                 raw_meta = self._client.get(f"session:{sid}:meta")
                 meta = json.loads(raw_meta) if raw_meta else {}
+                # 按项目目录过滤
+                if project_dir and meta.get("project_dir", "") != project_dir:
+                    continue
                 score = self._client.zscore("sessions", sid) or 0
                 sessions.append({
                     "id": sid,
@@ -143,6 +156,7 @@ class RedisStore:
                     "size": 0,
                     "saved_at": meta.get("saved_at", ""),
                     "goal": meta.get("goal", ""),
+                    "project_dir": meta.get("project_dir", ""),
                     "message_count": self._client.llen(f"session:{sid}:messages"),
                 })
             return sessions

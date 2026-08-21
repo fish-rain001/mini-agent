@@ -61,13 +61,8 @@ async def handle_interactive_permission(
             decision_reason=OtherReason(reason="user_input_unrecognized"),
         )
 
-    if "requestId" in decision:
-        return _dispatch_decision(decision, tool_name, tool_input, permission_context)
-
-    return PermissionDenyDecision(
-        message="无法解析权限决策",
-        decision_reason=OtherReason(reason="parse_error"),
-    )
+    # 解析成功（快捷回复 1/2/3/y/n 或 /allow 命令）→ 统一分发
+    return _dispatch_decision(decision, tool_name, tool_input, permission_context)
 
 
 # ═══════════════════════════════════════════════════════════════════

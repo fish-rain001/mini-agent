@@ -17,9 +17,21 @@ MAX_TASK_OUTPUT_BYTES_DISPLAY = "5GB"
 
 DEFAULT_MAX_READ_BYTES = 8 * 1024 * 1024  # 8MB
 
+# 任务输出目录的工作目录（由 main.py 初始化时设置，跟随项目目录）
+_working_dir = None
+
+
+def set_task_output_working_dir(working_dir: str) -> None:
+    """由 main.py 初始化时调用，让任务输出跟随项目目录"""
+    global _working_dir
+    _working_dir = working_dir
+
 
 def get_task_output_dir() -> str:
-    d = os.path.join(tempfile.gettempdir(), "mini-agent-tasks")
+    if _working_dir:
+        d = os.path.join(_working_dir, ".claude", "tmp", "tasks")
+    else:
+        d = os.path.join(tempfile.gettempdir(), "mini-agent-tasks")
     os.makedirs(d, exist_ok=True)
     return d
 

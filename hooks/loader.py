@@ -1,37 +1,44 @@
 """
-Hook 配置加载器 —— 从 settings.json 加载所有 hook 配置
+Hook 配置加载器 —— 从 settings.json 加载所有 hook 配置（全局默认 + 项目合并）
 """
 
 import json
 import os
+from pathlib import Path
 from typing import Dict, List
 
 from .types import HookCommand, HookCommandType, HookEvent, HookMatcher
 
+# 全局默认 settings.json（mini-agent 框架自带）
+GLOBAL_SETTINGS_PATH = str(Path(__file__).resolve().parent.parent / "settings.json")
+
 
 def load_hook_configs(project_root: str) -> Dict[HookEvent, List[HookMatcher]]:
-    """加载 settings.json 中所有 hook 配置"""
-    settings_path = os.path.join(project_root, "settings.json")
+    """加载 settings.json 中所有 hook 配置（全局默认 + 项目合并）"""
     result: Dict[HookEvent, List[HookMatcher]] = {}
 
-    if not os.path.isfile(settings_path):
-        return result
-
-    try:
-        with open(settings_path, "r", encoding="utf-8") as f:
-            hooks_config = json.load(f).get("hooks", {})
-    except (json.JSONDecodeError, IOError):
-        return result
-
-    for event_name, matchers in hooks_config.items():
-        try:
-            event = HookEvent(event_name)
-        except ValueError:
+    for path in (GLOBAL_SETTINGS_PATH, os.path.join(project_root, "settings.json")):
+        if not os.path.isfile(path):
             continue
 
-        parsed = _parse_matchers(matchers)
-        if parsed:
-            result[event] = parsed
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                hooks_config = json.load(f).get("hooks", {})
+        except (json.JSONDecodeError, IOError):
+            continue
+
+        for event_name, matchers in hooks_config.items():
+            try:
+                event = HookEvent(event_name)
+            except ValueError:
+                continue
+
+            parsed = _parse_matchers(matchers)
+            if parsed:
+                if event in result:
+                    result[event] = result[event] + parsed
+                else:
+                    result[event] = parsed
 
     return result
 
