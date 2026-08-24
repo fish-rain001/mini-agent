@@ -17,6 +17,7 @@ Mini-Agent 入口点 —— Claude Code 核心功能的 Python 复刻。
 
 import asyncio
 import os
+import signal
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -350,8 +351,16 @@ async def run_interactive(config: Config):
             user_input = "\n".join(lines)
 
         print()
-        async for chunk in loop.run(user_input):
-            print(chunk, end="", flush=True)
+        # 运行期间把 Ctrl+C 接到 abort_signal —— 对应 cc-haha 的 ESC → abortController.abort()。
+        # 只在 agent 运行时替换处理器，回到输入提示符后恢复原行为（Ctrl+C 退出）。
+        prev_sigint = signal.signal(
+            signal.SIGINT, lambda _sig, _frm: loop.request_abort()
+        )
+        try:
+            async for chunk in loop.run(user_input):
+                print(chunk, end="", flush=True)
+        finally:
+            signal.signal(signal.SIGINT, prev_sigint)
         print()
 
         # 对话结束后自动提取记忆（后台，不阻塞）

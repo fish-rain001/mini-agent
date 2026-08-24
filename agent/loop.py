@@ -15,6 +15,7 @@ Agent 主循环 —— 对齐 Claude Code query.ts。
 """
 
 import asyncio
+import inspect
 from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
@@ -23,6 +24,7 @@ from anthropic.types import Message, MessageParam, ToolUseBlock
 
 from compact import CompactManager, MicroCompact
 from .config import Config
+from .retry import DEFAULT_MAX_RETRIES, with_retry
 from tools.base import Tool, ToolResult, ToolUseContext
 from tools.registry import ToolRegistry
 
@@ -47,6 +49,7 @@ class _LoopState:
     # 以下字段在源码中存在，mini-agent 简化但保留结构
     compact_count: int = 0
     max_output_tokens_override: Optional[int] = None
+    empty_response_count: int = 0   # 连续空响应计数，对齐源码的空响应重试
 
 
 # ================================================================
@@ -92,6 +95,10 @@ class AgentLoop:
         self._default_system_prompt = self._build_default_system_prompt()
         self._last_context = None  # 暴露给对话后处理（如记忆提取）
 
+        # 中断信号 —— 对应 cc-haha 的 abortController。
+        # 建在 loop 上而不是每次 run() 里新建，外部（Ctrl+C 处理器）才拿得到句柄。
+        self._abort_signal = asyncio.Event()
+
     # ---- 对应 query() 入口 ----
 
     async def run(
@@ -106,9 +113,10 @@ class AgentLoop:
 
         创建初始 State → 进入 queryLoop → yield 事件。
         """
+        self._abort_signal.clear()  # 每次 run 重置，上一轮的中断不影响这一轮
         context = ToolUseContext(
             working_dir=self.config.working_dir,
-            abort_signal=asyncio.Event(),
+            abort_signal=self._abort_signal,
         )
         context.extra["agent_name"] = agent_name
         context.messages = [{"role": "user", "content": user_message}]
@@ -157,6 +165,15 @@ class AgentLoop:
             if recall:
                 recall.clear_surfaced()
 
+    def request_abort(self) -> None:
+        """
+        外部请求中断当前循环 —— 对应 QueryEngine.interrupt() → abortController.abort()。
+
+        由 CLI 的 Ctrl+C 处理器调用。循环在下一个轮次边界处退出，
+        正在执行的 API 调用/工具不会被强杀。
+        """
+        self._abort_signal.set()
+
     # ---- 对应 queryLoop() 内部 while(true) ----
 
     async def _run_loop(
@@ -177,12 +194,27 @@ class AgentLoop:
         """
         idle_cycles = 0
         MAX_IDLE_CYCLES = 3  # 最多空闲 3 轮后自动退出
+        MAX_EMPTY_RESPONSES = 3  # 连续空响应上限，超过就报错退出
 
         while True:
             # 对应源码 line 311-324: destructure state
             context = state.tool_use_context
             turn = state.turn_count
             state.turn_count += 1
+
+            # ---- abort 检查 ----
+            # 放在轮次最顶端：Ctrl+C 之后不应该再跑 compact（那也是一次 API 调用）
+            if context.abort_signal and context.abort_signal.is_set():
+                yield "\n[Aborted]\n"
+                return
+
+            # ---- 轮次上限（对应 query.ts:1712-1720 maxTurns） ----
+            # 没有这道闸，模型陷入 "读文件→编辑→读文件" 的循环时只能靠 Ctrl+C。
+            # autonomous 模式下计数在认领新任务时重置 —— 上限是"每个任务 N 轮"，
+            # 而不是"这个常驻 agent 一辈子只能跑 N 轮"。
+            if turn > self.config.max_turns:
+                yield f"\n[Max turns reached ({self.config.max_turns}), stopping]\n"
+                return
 
             # ---- 后台任务轮询（对齐 pollTasks） ----
             if self.task_poller:
@@ -262,11 +294,6 @@ class AgentLoop:
                 context, self.tool_registry
             )
 
-            # ---- abort 检查 ----
-            if context.abort_signal and context.abort_signal.is_set():
-                yield "\n[Aborted]\n"
-                return
-
             # ---- 记忆检索（对应 cc-haha findRelevantMemories，每轮调用） ----
             if hasattr(self, 'prompt_builder') and self.prompt_builder:
                 await self._inject_memories(context.messages, turn)
@@ -277,11 +304,18 @@ class AgentLoop:
             # 消息规范化（对齐 normalizeMessagesForAPI）
             context.messages = self._normalize_messages(context.messages)
 
-            response = await self._call_llm(
-                system_prompt=system_prompt,
-                messages=context.messages,
-                tools=tools,
-            )
+            try:
+                response = await self._call_llm(
+                    system_prompt=system_prompt,
+                    messages=context.messages,
+                    tools=tools,
+                )
+            except Exception as e:
+                # 重试已耗尽，或错误本身不可重试（400/401/404）。
+                # 关键：不让异常穿透 _run_loop —— 否则整个会话崩掉，
+                # 而此刻 transcript 里的进度是完整的，用户应该能 /resume。
+                yield f"\n[API call failed: {type(e).__name__}: {e}]\n"
+                return
 
             # ---- 解析响应（源码 normalizeMessages + tool_use 提取） ----
             text_content = ""
@@ -294,6 +328,28 @@ class AgentLoop:
                 elif block.type == "tool_use":
                     tool_uses.append(block)
                 # thinking block (DeepSeek v4-pro): skip — 思考过程无需传给下一轮
+
+            # ---- 空响应检测（对应 claude.ts:2402-2429） ----
+            # 模型返回空 content（或只有 thinking 块）时 tool_uses 和 text 都是空，
+            # 原来会直落到下面的 "no tool_use → return"，把空响应静默当成"任务完成" ——
+            # 用户看到的是 agent 一声不吭就结束了。
+            if not tool_uses and not text_content.strip():
+                state.empty_response_count += 1
+                if state.empty_response_count >= MAX_EMPTY_RESPONSES:
+                    yield f"\n[Error: model returned {MAX_EMPTY_RESPONSES} empty responses, stopping]\n"
+                    return
+                yield f"\n[Empty response, retrying ({state.empty_response_count}/{MAX_EMPTY_RESPONSES})]\n"
+                # 注意不把空 assistant 消息写进上下文 —— 空 content 会让下一次 API 调用直接 400
+                context.messages.append({
+                    "role": "user",
+                    "content": (
+                        "[System] Your last response was empty. "
+                        "Continue with the task, or state explicitly that it is complete."
+                    ),
+                })
+                continue
+
+            state.empty_response_count = 0
 
             # 把 assistant 消息加入上下文
             # 注意: 过滤掉 thinking 块，因为它的 signature 在对话修改后会失效
@@ -328,6 +384,7 @@ class AgentLoop:
                 inbox_msgs = drain_messages(agent_name)
                 if inbox_msgs:
                     idle_cycles = 0  # 有消息，重置计数器
+                    state.turn_count = 1  # 新工作 → 重置轮次预算
                     for msg in inbox_msgs:
                         sender = msg.get("from", "unknown")
                         context.messages.append({
@@ -343,6 +400,7 @@ class AgentLoop:
                 available = task_list.list_available()
                 if available:
                     idle_cycles = 0
+                    state.turn_count = 1  # 新任务 → 重置轮次预算
                     task = available[0]
                     claimed = task_list.claim_task(task.id, agent_name)
                     if claimed:
@@ -602,15 +660,31 @@ class AgentLoop:
         messages: List[MessageParam],
         tools: List[dict],
     ) -> Message:
-        """调用 Anthropic API"""
-        response = await self.client.messages.create(
-            model=self.config.model_id,
-            max_tokens=8000,
-            system=system_prompt,
-            messages=messages,
-            tools=tools,
+        """
+        调用 Anthropic API —— 带重试退避（对齐 withRetry.ts）。
+
+        网络抖动 / 429 限流 / 5xx 过载都会退避重试。重试进度直接 print
+        （对齐 compact_warning 的做法，退避期间用户能看到实时反馈）。
+        重试耗尽后异常原样抛出，交给 _run_loop 兜底。
+        """
+
+        def _note(attempt: int, delay: float, err: Exception) -> None:
+            print(
+                f"\n[API {type(err).__name__}] {err} "
+                f"—— 第 {attempt}/{DEFAULT_MAX_RETRIES} 次重试，{delay:.1f}s 后",
+                flush=True,
+            )
+
+        return await with_retry(
+            lambda: self.client.messages.create(
+                model=self.config.model_id,
+                max_tokens=8000,
+                system=system_prompt,
+                messages=messages,
+                tools=tools,
+            ),
+            on_retry=_note,
         )
-        return response
 
     # ---- 工具执行（对应 toolOrchestration.ts） ----
 
@@ -637,6 +711,20 @@ class AgentLoop:
                 else dict(tool_use.input) if tool_use.input
                 else {}
             )
+
+            # ---- 参数校验（对应 toolExecution.ts:615-730） ----
+            # 没有这一步，模型漏传必填参数会在工具内部炸成 KeyError，被最外层
+            # except 兜成笼统的 "Tool execution error: 'command'" —— 模型看不懂
+            # 错在哪，大概率原样重试同一个非法调用。
+            validation_error = await self._validate_tool_input(tool, input_data, context)
+            if validation_error is not None:
+                result = ToolResult(
+                    content=f"InputValidationError: {validation_error}", is_error=True
+                )
+                await self._run_post_tool_use_failure_hook(
+                    tool_name, input_data, tool_use.id, result
+                )
+                return (tool, result)
 
             # ---- PreToolUse Hook（对应 cc-haha runPreToolUseHooks） ----
             pre_result = await self._run_pre_tool_use_hook(tool_name, input_data, tool_use.id)
@@ -677,6 +765,39 @@ class AgentLoop:
                 tool,
                 ToolResult(content=f"Tool execution error: {str(e)}", is_error=True),
             )
+
+    async def _validate_tool_input(
+        self,
+        tool: Tool,
+        input_data: dict,
+        context: ToolUseContext,
+    ) -> Optional[str]:
+        """
+        对应 toolExecution.ts 的两段校验，返回错误消息或 None。
+
+        源码用 zod 做完整的 inputSchema.safeParse()；mini-agent 只做 required
+        字段检查 —— 这已经覆盖了绝大多数"模型漏参"的实际故障，类型级校验
+        留给工具自己的 validate_input()。
+
+        validate_input() 可能是 async（如 SkillTool），两种都支持。
+        """
+        try:
+            schema = tool.input_schema() or {}
+        except Exception:
+            schema = {}  # schema 生成失败不该挡住工具执行
+
+        missing = [f for f in schema.get("required", []) if f not in input_data]
+        if missing:
+            available = list(schema.get("properties", {}).keys())
+            return (
+                f"missing required parameter(s): {', '.join(missing)}. "
+                f"{tool.name} accepts: {', '.join(available) if available else '(no properties declared)'}"
+            )
+
+        error = tool.validate_input(input_data, context)
+        if inspect.isawaitable(error):
+            error = await error
+        return error
 
     # ---- 权限检查（对应 checkPermissionsAndCallTool 的权限部分） ----
 
