@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 # 让脚本能 import mini-agent 的模块
-MINI_AGENT_DIR = os.path.dirname(os.path.abspath(__file__))
+MINI_AGENT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # test/ 的上一级
 sys.path.insert(0, MINI_AGENT_DIR)
 
 # working_dir = 运行脚本时所在的目录（= 项目目录）

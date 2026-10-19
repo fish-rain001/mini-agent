@@ -1,5 +1,6 @@
 anthropic>=0.80.0
 python-dotenv>=1.0.0
+jsonschema>=4.0.0
 
 # 短期记忆 Redis + 长期记忆 Milvus 向量检索
 redis>=5.0.0

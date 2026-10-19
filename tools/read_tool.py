@@ -21,10 +21,12 @@ class ReadTool(Tool):
                 },
                 "offset": {
                     "type": "integer",
+                    "minimum": 0,
                     "description": "Starting line number (0-based)",
                 },
                 "limit": {
                     "type": "integer",
+                    "minimum": 1,
                     "description": "Maximum number of lines to read (default 2000)",
                 },
             },

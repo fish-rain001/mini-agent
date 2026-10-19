@@ -102,13 +102,20 @@ class AgentTool(Tool):
     name = "Agent"
     description = (
         "Launch a new agent to handle complex, multi-step tasks. "
-        "Each agent type has specific capabilities and tools available to it."
+        "Each agent type has specific capabilities and tools available to it.\n\n"
+        "Sub-agents run in the background by default and return a task ID immediately — "
+        "launch several in one turn to work on independent tasks in parallel, and you "
+        "will be notified as each finishes. Pass run_in_background=false only when your "
+        "very next action depends on the result and nothing else can usefully happen "
+        "while it runs."
     )
 
-    def __init__(self, config=None, tool_registry=None):
+    def __init__(self, config=None, tool_registry=None, task_store=None, task_runner=None):
         super().__init__()
         self._config = config
         self._tool_registry = tool_registry
+        self._task_store = task_store
+        self._task_runner = task_runner
         self._agents_dir = None
 
     def _get_agents_dir(self) -> str:
@@ -146,6 +153,15 @@ class AgentTool(Tool):
                     "enum": ["sonnet", "opus", "haiku", "fable"],
                     "description": "Optional model override for this agent",
                 },
+                "run_in_background": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": (
+                        "Run in the background (default true) and return a task ID "
+                        "immediately. Set to false to block until the agent finishes "
+                        "and get its result directly."
+                    ),
+                },
             },
             "required": ["description", "prompt"],
         }
@@ -168,6 +184,7 @@ class AgentTool(Tool):
         description = input_data["description"]
         prompt = input_data["prompt"]
         subagent_type = input_data.get("subagent_type", "")
+        run_in_background = input_data.get("run_in_background", True)
 
         if self._config is None or self._tool_registry is None:
             return ToolResult(
@@ -205,8 +222,6 @@ class AgentTool(Tool):
             )
             source = "main-agent"
 
-        sub_loop = AgentLoop(self._config, self._tool_registry)
-
         # ━━━ 注册子 Agent 到 mailbox ━━━
         import uuid
         agent_id = f"agent-{uuid.uuid4().hex[:8]}"
@@ -231,6 +246,41 @@ class AgentTool(Tool):
         except Exception:
             pass  # hooks 注册失败不阻塞 agent 创建
 
+        # ━━━ 后台模式（默认）：立刻返回 task_id，由 TaskPoller 回收结果 ━━━
+        # 这是让"同时派多个子 agent"真正并行起来的关键 —— 同步模式下
+        # AgentTool.call 会 await 到子 agent 跑完，3 个子 agent 就是 3 倍时间。
+        if run_in_background:
+            if self._task_store is None or self._task_runner is None:
+                return ToolResult(
+                    content="Background mode requires task_store and task_runner; "
+                            "retry with run_in_background=false",
+                    is_error=True,
+                )
+            task = self._task_store.create("local_agent", description)
+            self._task_runner.launch(
+                task,
+                user_message=prompt,
+                config=self._config,
+                tool_registry=self._tool_registry,
+                cwd=context.working_dir,
+                system_prompt=system_prompt,
+                agent_name=agent_id,
+            )
+            return ToolResult(
+                content=(
+                    f"Sub-agent [{subagent_type or 'general'}] launched in background.\n"
+                    f"  Task ID: {task.id}\n"
+                    f"  Agent: {agent_id}\n"
+                    f"  Description: {description}\n\n"
+                    f"You will be notified when it finishes. "
+                    f"Continue with other work meanwhile — launch more agents now if "
+                    f"you have independent tasks. Use TaskOutput(task_id='{task.id}') "
+                    f"to read the result, TaskStop(task_id='{task.id}') to cancel."
+                ),
+            )
+
+        # ━━━ 同步模式：阻塞到子 agent 跑完 ━━━
+        sub_loop = AgentLoop(self._config, self._tool_registry)
         all_output = []
         try:
             async for chunk in sub_loop.run(
@@ -240,10 +290,13 @@ class AgentTool(Tool):
             ):
                 all_output.append(chunk)
         except Exception as e:
-            return ToolResult(
-                content=f"Sub-agent failed: {str(e)}",
-                is_error=True,
-            )
+            # 已经跑出来的部分也返回 —— 让父 agent 看到进展，
+            # 而不是把前面的活全丢掉（对齐 AgentTool.tsx:1219-1230）
+            partial = "".join(all_output).strip()
+            content = f"Sub-agent failed: {str(e)}"
+            if partial:
+                content += f"\n\nPartial output before failure:\n{partial}"
+            return ToolResult(content=content, is_error=True)
 
         result = "".join(all_output).strip()
         return ToolResult(

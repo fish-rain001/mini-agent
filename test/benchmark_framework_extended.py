@@ -31,7 +31,8 @@ from pathlib import Path
 from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# 脚本在 test/ 下，项目根是上一级
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Benchmark 禁用 Milvus/Redis 外部服务，避免慢 + 污染真实数据
 os.environ["MILVUS_ENABLED"] = "false"

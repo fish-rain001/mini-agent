@@ -88,11 +88,13 @@ class ClaudeMdLoader:
 
     def _load_user_files(self):
         """对应源码 line 826-846：User CLAUDE.md + rules"""
+        # 走 _classify 而不是直接 append —— 否则用户级 CLAUDE.md 里写的 paths
+        # 条件规则永远不会进 _conditional_rules，等于每轮无条件注入。
         user_claude = os.path.join(self.user_home, ".claude", "CLAUDE.md")
         if os.path.isfile(user_claude):
             content = self._read_file(user_claude)
             md = self._parse_one(user_claude, content, "User", 0)
-            self._loaded.append(md)
+            self._classify(md)
 
         user_rules = os.path.join(self.user_home, ".claude", "rules")
         if os.path.isdir(user_rules):
@@ -101,7 +103,7 @@ class ClaudeMdLoader:
                     fp = os.path.join(user_rules, f)
                     content = self._read_file(fp)
                     md = self._parse_one(fp, content, "User", 0)
-                    self._loaded.append(md)
+                    self._classify(md)
 
     # ---- Project 文件 ----
 
@@ -235,12 +237,7 @@ class ClaudeMdLoader:
         frontmatter, body = self._parse_frontmatter(content)
         raw_paths = frontmatter.get("paths")
         if raw_paths:
-            if isinstance(raw_paths, str):
-                patterns = [p.strip() for p in raw_paths.split(",") if p.strip() and p.strip() != "**"]
-            elif isinstance(raw_paths, list):
-                patterns = [str(p) for p in raw_paths if str(p) != "**"]
-            else:
-                patterns = None
+            patterns = _split_paths(raw_paths)
             if not patterns:
                 patterns = None
         else:
@@ -256,21 +253,48 @@ class ClaudeMdLoader:
 
     @staticmethod
     def _parse_frontmatter(content: str) -> tuple:
+        """
+        解析 frontmatter，支持两种 paths 写法：
+
+            paths: **/*.py, **/*.ts      # 内联
+            paths:                        # 块列表
+              - '**/*.py'
+              - '**/*.ts'
+
+        块列表必须支持 —— 少了它，`paths:` 会被解析成空值，条件规则会被
+        当成无条件规则每轮注入，功能静默失效（skills/loader.py 一直支持
+        块列表，两边行为不一致就是这个 bug 的信号）。
+        """
         fm: dict = {}
         body = content
         match = re.match(r'^---\s*\n(.*?)\n---\s*\n', content, re.DOTALL)
         if match:
             fm_text = match.group(1)
             body = content[match.end():]
-            for line in fm_text.split("\n"):
-                line = line.strip()
-                if ":" in line:
-                    key, _, value = line.partition(":")
-                    key = key.strip()
-                    value = value.strip().strip('"').strip("'")
-                    if value.lower() in ("true", "false"):
-                        value = value.lower() == "true"
-                    fm[key] = value
+            lines = fm_text.split("\n")
+            i = 0
+            while i < len(lines):
+                line = lines[i].strip()
+                i += 1
+                if ":" not in line:
+                    continue
+                key, _, value = line.partition(":")
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+
+                # 值为空 → 看下面是不是 "- item" 块列表
+                if not value:
+                    items = []
+                    while i < len(lines) and lines[i].strip().startswith("- "):
+                        items.append(lines[i].strip()[2:].strip().strip('"').strip("'"))
+                        i += 1
+                    if items:
+                        fm[key] = items
+                        continue
+
+                if isinstance(value, str) and value.lower() in ("true", "false"):
+                    value = value.lower() == "true"
+                fm[key] = value
         return fm, body
 
     @staticmethod
@@ -291,3 +315,18 @@ class ClaudeMdLoader:
                 return f.read()
         except Exception:
             return ""
+
+
+def _split_paths(raw) -> List[str]:
+    """把 paths 值拆成模式列表，兼容 [\"*.py\", \"*.ts\"] 与 *.py,*.ts 两种写法。"""
+    if isinstance(raw, list):
+        return [str(p) for p in raw if str(p) != "**"]
+
+    s = str(raw).strip()
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1]
+    return [
+        p.strip().strip('"').strip("'")
+        for p in s.split(",")
+        if p.strip().strip('"').strip("'") and p.strip().strip('"').strip("'") != "**"
+    ]

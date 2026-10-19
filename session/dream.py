@@ -13,8 +13,11 @@ Gate 顺序（autoDream.ts:5-8，cheapest first）:
 """
 
 import os
+import shutil
+import tempfile
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from .transcript import TranscriptStore
@@ -219,6 +222,15 @@ class DreamService:
         last = self._read_last_consolidated_at()
         new_sessions = self.store.list_sessions_touched_since(last)
 
+        # ---- 备份（对齐 OpenHarness autodream/backup.py）----
+        # dream 是 fork 一个子 agent 去直接改写记忆文件，跑坏了没有回头路。
+        # 先复制一份，异常时整体还原。
+        backup_dir = self._backup_memories()
+
+        # ---- stale 候选注入 ----
+        # 使用统计是 LLM 自己看不到的信号：哪些记忆很久没被召回过。
+        stale_section = self._build_stale_section()
+
         sub_loop = AgentLoop(self._config, self._tool_registry)
 
         all_output = []
@@ -227,17 +239,104 @@ class DreamService:
                 user_message=(
                     f"Sessions since last consolidation: {len(new_sessions)}\n"
                     f"Last consolidated: {datetime.fromtimestamp(last / 1000).isoformat() if last else 'never'}\n"
+                    f"{stale_section}"
                     "Follow the dream phases to consolidate memories."
                 ),
                 system_prompt=dream_prompt,
             ):
                 all_output.append(chunk)
         except Exception as e:
+            restored = ""
+            if backup_dir:
+                if self._restore_memories(backup_dir):
+                    restored = "，记忆已还原到 dream 前的状态"
+                self._cleanup_backup(backup_dir)
             self.rollback_lock(prior_mtime)
-            return f"Dream failed: {e}"
+            return f"Dream failed: {e}{restored}"
+
+        # ---- diff（对齐 diff_memory_dirs）----
+        diff_line = ""
+        if backup_dir:
+            diff = self._diff_memories(backup_dir)
+            self._cleanup_backup(backup_dir)
+            if any(diff.values()):
+                diff_line = (
+                    f"\n\n[Dream diff] 新增 {len(diff['added'])} / "
+                    f"修改 {len(diff['changed'])} / 删除 {len(diff['removed'])}"
+                )
+                for label, key in (("新增", "added"), ("修改", "changed"), ("删除", "removed")):
+                    if diff[key]:
+                        diff_line += f"\n  {label}: {', '.join(diff[key])}"
+            else:
+                diff_line = "\n\n[Dream diff] 记忆文件无变化"
 
         self.record_consolidation()
-        return "".join(all_output).strip()
+        return "".join(all_output).strip() + diff_line
+
+    # ---- 备份 / 还原 / diff（对齐 autodream/backup.py） ----
+
+    def _md_files(self, directory) -> dict:
+        """读取目录下所有 .md 记忆文件，返回 {文件名: 内容}"""
+        result = {}
+        try:
+            for f in Path(directory).glob("*.md"):
+                result[f.name] = f.read_text(encoding="utf-8")
+        except Exception:
+            pass
+        return result
+
+    def _backup_memories(self) -> Optional[str]:
+        """复制 memory/*.md 到临时目录，返回备份路径（失败返回 None，不阻塞 dream）"""
+        try:
+            backup = tempfile.mkdtemp(prefix="dream-backup-")
+            for f in Path(self.memory_dir).glob("*.md"):
+                shutil.copy2(f, Path(backup) / f.name)
+            return backup
+        except Exception:
+            return None
+
+    def _restore_memories(self, backup_dir: str) -> bool:
+        """把备份的 .md 还原回 memory/（只动 .md，锁文件和 usage 统计不碰）"""
+        try:
+            for f in Path(self.memory_dir).glob("*.md"):
+                f.unlink()
+            for f in Path(backup_dir).glob("*.md"):
+                shutil.copy2(f, Path(self.memory_dir) / f.name)
+            return True
+        except Exception:
+            return False
+
+    def _diff_memories(self, backup_dir: str) -> dict:
+        """对比 dream 前后，返回 {added, changed, removed} 文件名列表"""
+        before = self._md_files(backup_dir)
+        after = self._md_files(self.memory_dir)
+        return {
+            "added": sorted(set(after) - set(before)),
+            "removed": sorted(set(before) - set(after)),
+            "changed": sorted(n for n in set(before) & set(after) if before[n] != after[n]),
+        }
+
+    def _cleanup_backup(self, backup_dir: str) -> None:
+        try:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        except Exception:
+            pass
+
+    def _build_stale_section(self) -> str:
+        """把「很久没被召回」的记忆作为删除候选提示给 dream 子 agent"""
+        try:
+            from memory.usage import find_stale_candidates, STALE_DAYS
+            names = [f.stem for f in Path(self.memory_dir).glob("*.md")
+                     if f.name != "MEMORY.md"]
+            stale = find_stale_candidates(self.memory_dir, names)
+            if not stale:
+                return ""
+            return (
+                f"Memories not recalled in the last {STALE_DAYS} days "
+                f"(consider pruning if still irrelevant): {', '.join(stale)}\n"
+            )
+        except Exception:
+            return ""
 
     # ---- 辅助 ----
 

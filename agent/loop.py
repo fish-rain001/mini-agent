@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
 import anthropic
+import jsonschema
 from anthropic.types import Message, MessageParam, ToolUseBlock
 
 from compact import CompactManager, MicroCompact
@@ -98,6 +99,10 @@ class AgentLoop:
         # 中断信号 —— 对应 cc-haha 的 abortController。
         # 建在 loop 上而不是每次 run() 里新建，外部（Ctrl+C 处理器）才拿得到句柄。
         self._abort_signal = asyncio.Event()
+        # 当前活跃的可取消 task（LLM 请求 / 工具执行）。对齐 OpenHarness 的
+        # _interrupt_active_request() → task.cancel()：request_abort() 时 cancel
+        # 它们，让正在 await 的调用立刻抛 CancelledError 被打断，而不是等它自然返回。
+        self._active_tasks: set = set()
 
     # ---- 对应 query() 入口 ----
 
@@ -114,6 +119,7 @@ class AgentLoop:
         创建初始 State → 进入 queryLoop → yield 事件。
         """
         self._abort_signal.clear()  # 每次 run 重置，上一轮的中断不影响这一轮
+        self._current_user_message = user_message  # 供每轮重建 system prompt 用
         context = ToolUseContext(
             working_dir=self.config.working_dir,
             abort_signal=self._abort_signal,
@@ -167,12 +173,16 @@ class AgentLoop:
 
     def request_abort(self) -> None:
         """
-        外部请求中断当前循环 —— 对应 QueryEngine.interrupt() → abortController.abort()。
+        外部请求中断当前循环 —— 对齐 OpenHarness _interrupt_active_request()。
 
-        由 CLI 的 Ctrl+C 处理器调用。循环在下一个轮次边界处退出，
-        正在执行的 API 调用/工具不会被强杀。
+        由 CLI 的 Ctrl+C 处理器调用。除了 set() 信号（供轮次边界检查），
+        还直接 cancel 正在 await 的 LLM / 工具 task，让它们立刻抛
+        CancelledError 被打断 —— 而不是等这一轮的 API 调用 / 工具跑完。
         """
         self._abort_signal.set()
+        for task in list(self._active_tasks):
+            if not task.done():
+                task.cancel()
 
     # ---- 对应 queryLoop() 内部 while(true) ----
 
@@ -298,24 +308,51 @@ class AgentLoop:
             if hasattr(self, 'prompt_builder') and self.prompt_builder:
                 await self._inject_memories(context.messages, turn)
 
+            # ---- 每轮重建 system prompt（对齐 getSystemPrompt 每轮重调） ----
+            # 条件规则 / 条件技能在工具执行后（步骤 13）才被激活，system prompt
+            # 若只在对话开始 build 一次，新激活的规则和技能名永远进不了 LLM 视野。
+            # 只有每轮重建，上一轮激活的内容才能在本轮 API call 生效。
+            # fork 子 Agent（Skill fork / Dream）没传 prompt_builder，走不到这里，
+            # 它们继续用外部传入的定制 system_prompt。
+            if self.prompt_builder:
+                system_prompt = self.prompt_builder.build(
+                    getattr(self, "_current_user_message", ""),
+                    model_id=self.config.model_id,
+                    active_conditional_rules=(
+                        self.claude_md_loader.get_active_conditional_rules()
+                        if self.claude_md_loader else None
+                    ),
+                )
+
             # ---- API call（源码 claude.ts） ----
             yield f"\n--- Turn {turn} ---\n"
 
             # 消息规范化（对齐 normalizeMessagesForAPI）
             context.messages = self._normalize_messages(context.messages)
 
+            llm_task = None
             try:
-                response = await self._call_llm(
+                llm_task = asyncio.create_task(self._call_llm(
                     system_prompt=system_prompt,
                     messages=context.messages,
                     tools=tools,
-                )
+                ))
+                self._active_tasks.add(llm_task)
+                response = await llm_task
+            except asyncio.CancelledError:
+                # Ctrl+C 时 request_abort() cancel 了这个 task，正在 await 的
+                # API 调用立刻被打断（第三层），这里直接退出而不是等下一轮。
+                yield "\n[Aborted]\n"
+                return
             except Exception as e:
                 # 重试已耗尽，或错误本身不可重试（400/401/404）。
                 # 关键：不让异常穿透 _run_loop —— 否则整个会话崩掉，
                 # 而此刻 transcript 里的进度是完整的，用户应该能 /resume。
                 yield f"\n[API call failed: {type(e).__name__}: {e}]\n"
                 return
+            finally:
+                if llm_task is not None:
+                    self._active_tasks.discard(llm_task)
 
             # ---- 解析响应（源码 normalizeMessages + tool_use 提取） ----
             text_content = ""
@@ -435,9 +472,16 @@ class AgentLoop:
                 if batch["is_concurrency_safe"] and len(batch["blocks"]) > 1:
                     # 并行执行
                     yield f"\n[Executing {len(batch['blocks'])} tools in parallel: {', '.join(tu.name for tu in batch['blocks'])}]\n"
+                    # return_exceptions=True：某个工具在 _execute_tool 的 try/except
+                    # 覆盖范围之外抛异常时，不连累同批其他工具。漏掉任何一个
+                    # tool_result 都会让下一次 API 调用 400（tool_use 没有配对结果）。
                     parallel_results = await asyncio.gather(*[
                         self._execute_tool(tu, context) for tu in batch["blocks"]
-                    ])
+                    ], return_exceptions=True)
+                    parallel_results = [
+                        self._exception_to_tool_result(tu, r)
+                        for tu, r in zip(batch["blocks"], parallel_results)
+                    ]
                     for tu, (tool, result) in zip(batch["blocks"], parallel_results):
                         preview = result.content
                         if len(preview) > 500:
@@ -705,6 +749,12 @@ class AgentLoop:
                 ToolResult(content=f"Error: Unknown tool '{tool_name}'", is_error=True),
             )
 
+        # ---- abort 检查（对齐 OpenHarness toolExecution.ts:415）----
+        # 用户已中断时跳过真正执行，直接返回 cancelled 结果，保证每个
+        # tool_use 都有配对的 tool_result（否则下一次 API 调用 400）。
+        if context.abort_signal and context.abort_signal.is_set():
+            return (tool, ToolResult(content="Tool cancelled: user interrupted", is_error=True))
+
         try:
             input_data = (
                 tool_use.input if isinstance(tool_use.input, dict)
@@ -752,7 +802,19 @@ class AgentLoop:
                         if updated_input is not None:
                             input_data = updated_input
 
-            result = await tool.call(input_data, context)
+            # ---- 工具执行包成可取消 task（对齐 OpenHarness 的取消传播）----
+            # 直接 await tool.call 的话，Ctrl+C 时 request_abort() 无法打断它。
+            # 包成 task 注册进 _active_tasks，abort 时 cancel，工具内部（如
+            # BashTool）会 catch CancelledError 清理子进程后 re-raise，这里再
+            # 兜成 cancelled 结果回填给模型。
+            tool_task = asyncio.create_task(tool.call(input_data, context))
+            self._active_tasks.add(tool_task)
+            try:
+                result = await tool_task
+            except asyncio.CancelledError:
+                result = ToolResult(content="Tool cancelled: user interrupted", is_error=True)
+            finally:
+                self._active_tasks.discard(tool_task)
 
             # ---- PostToolUse Hook（对应 cc-haha runPostToolUseHooks） ----
             await self._run_post_tool_use_hook(tool_name, input_data, tool_use.id, result)
@@ -766,6 +828,28 @@ class AgentLoop:
                 ToolResult(content=f"Tool execution error: {str(e)}", is_error=True),
             )
 
+    def _exception_to_tool_result(self, tool_use: ToolUseBlock, outcome):
+        """
+        把 gather(return_exceptions=True) 的结果归一化成 (tool, ToolResult)。
+
+        正常结果原样返回；逃逸出来的异常转成 is_error 结果，保证每个
+        tool_use 都有配对的 tool_result。
+        """
+        if not isinstance(outcome, BaseException):
+            return outcome
+
+        tool = self.tool_registry.get(tool_use.name)
+        result = ToolResult(
+            content=f"Tool execution error: {type(outcome).__name__}: {outcome}",
+            is_error=True,
+        )
+        if tool is None:
+            tool = type('_unknown', (), {
+                'name': tool_use.name,
+                'map_result_to_block_param': lambda s, r, tid: r.to_block_param(tid),
+            })()
+        return (tool, result)
+
     async def _validate_tool_input(
         self,
         tool: Tool,
@@ -773,13 +857,14 @@ class AgentLoop:
         context: ToolUseContext,
     ) -> Optional[str]:
         """
-        对应 toolExecution.ts 的两段校验，返回错误消息或 None。
+        对应 toolExecution.ts 的三段校验，返回错误消息或 None：
+          1. required 字段缺失 —— 单独处理，错误消息里带上可用参数列表
+          2. jsonschema 全量校验 —— 类型、枚举、数值范围
+          3. 工具自定义 validate_input() —— 可能是 async（如 SkillTool）
 
-        源码用 zod 做完整的 inputSchema.safeParse()；mini-agent 只做 required
-        字段检查 —— 这已经覆盖了绝大多数"模型漏参"的实际故障，类型级校验
-        留给工具自己的 validate_input()。
-
-        validate_input() 可能是 async（如 SkillTool），两种都支持。
+        源码用 zod 的 safeParse()；这里用 jsonschema 校验现有的手写 dict schema，
+        效果等价且 31 个工具一个都不用改（工具的 schema 是 Claude Code 源码的
+        1:1 对照，改成 pydantic 会破坏这层对应关系）。
         """
         try:
             schema = tool.input_schema() or {}
@@ -793,6 +878,19 @@ class AgentLoop:
                 f"missing required parameter(s): {', '.join(missing)}. "
                 f"{tool.name} accepts: {', '.join(available) if available else '(no properties declared)'}"
             )
+
+        # ---- jsonschema 全量校验 ----
+        # 没有这一步，timeout="30s" 会一路传到工具内部炸成
+        # "unsupported operand type(s) for /: 'str' and 'float'"，模型看不懂；
+        # offset=-5 甚至完全不报错，直接返回行号为负的内容。
+        if schema:
+            try:
+                jsonschema.validate(input_data, schema)
+            except jsonschema.ValidationError as e:
+                field = ".".join(str(p) for p in e.absolute_path) or "(root)"
+                return f"'{field}': {e.message}"
+            except jsonschema.SchemaError:
+                pass  # schema 自身写错了不该挡住工具执行
 
         error = tool.validate_input(input_data, context)
         if inspect.isawaitable(error):

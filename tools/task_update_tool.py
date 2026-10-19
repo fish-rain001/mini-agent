@@ -51,7 +51,9 @@ class TaskUpdateTool(Tool):
         return False
 
     async def call(self, input_data: dict, context) -> ToolResult:
-        tl = TaskList(self._project_dir)
+        # 优先跟随 context.working_dir —— 进 worktree 后任务队列要跟着进隔离区，
+        # 构造时固定的 _project_dir 只作为兜底（context 没传 working_dir 时）
+        tl = TaskList(getattr(context, "working_dir", None) or self._project_dir)
         task_id = input_data["task_id"]
         action = input_data["action"]
         agent_name = context.extra.get("agent_name", "main")

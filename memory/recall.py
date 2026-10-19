@@ -73,7 +73,9 @@ class MemoryRecall:
             if fresh:
                 for m in fresh:
                     self._already_surfaced.add(m.name)
-                return fresh[:top_k]
+                selected = fresh[:top_k]
+                self._mark_used(selected)
+                return selected
 
         # ---- 路径 2：降级回 LLM 直选（Milvus 未连接） ----
         memories = self.store.load_all()
@@ -94,7 +96,16 @@ class MemoryRecall:
         for m in result:
             self._already_surfaced.add(m.name)
 
+        self._mark_used(result)
         return result
+
+    def _mark_used(self, memories: List[Memory]) -> None:
+        """给命中的记忆打使用点 —— dream 靠它识别"很久没人用"的记忆"""
+        try:
+            from .usage import mark_used
+            mark_used(self.store.memory_dir, [m.name for m in memories])
+        except Exception:
+            pass  # 统计失败不影响召回
 
     # ---- 对应 selectRelevantMemories() ----
 

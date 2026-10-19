@@ -26,10 +26,13 @@ class TaskCreateTool(Tool):
     description = "Launch a background task (bash command or agent sub-task). Returns a task ID for later output checking."
     search_hint = "background task spawn async"
 
-    def __init__(self, task_store: TaskStore, task_runner: TaskRunner):
+    def __init__(self, task_store: TaskStore, task_runner: TaskRunner,
+                 config=None, tool_registry=None):
         super().__init__()
         self.store = task_store
         self.runner = task_runner
+        self.config = config
+        self.tool_registry = tool_registry
 
     def input_schema(self) -> dict:
         return {
@@ -77,6 +80,14 @@ class TaskCreateTool(Tool):
             return ToolResult(content="Error: 'prompt' is required for agent tasks", is_error=True)
 
         task_type = "local_bash" if kind == "bash" else "local_agent"
+
+        # agent 类型必须有 config/registry，否则 run_agent 里 AgentLoop(None, None) 会炸
+        if kind == "agent" and (self.config is None or self.tool_registry is None):
+            return ToolResult(
+                content="Error: agent tasks require config and tool_registry",
+                is_error=True,
+            )
+
         task = self.store.create(task_type, description)
 
         # 启动后台任务
@@ -84,16 +95,11 @@ class TaskCreateTool(Tool):
             task,
             command=command,
             user_message=prompt,
+            config=self.config,
+            tool_registry=self.tool_registry,
             cwd=context.working_dir,
             timeout_s=timeout,
         )
-
-        # 尝试注入 config 和 tool_registry
-        # 从 agent 主循环中传递（通过 SkillTool 的相同机制）
-        if kind == "agent":
-            # 需要从 context 中获取 config 和 registry
-            # 简化：agent 类型的 task 需要调用方提供
-            pass
 
         return ToolResult(
             content=(

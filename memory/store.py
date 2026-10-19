@@ -37,6 +37,8 @@ class MemoryStore:
 
     def __init__(self, memory_dir: str):
         self.memory_dir = Path(memory_dir)
+        # 签名缓存: {文件名: ((mtime_ns, size), signature, memory.name)}
+        self._sig_cache: dict = {}
         self._ensure_dir()
         # BM25 状态跟随 memory 目录（而非包目录）
         from . import vector_config
@@ -85,9 +87,70 @@ class MemoryStore:
 
     # ---- 写入 ----
 
-    def save(self, memory: Memory) -> str:
-        """保存（创建或更新）一条记忆。同时写文件 + 写 Milvus（连不上降级回文件）"""
+    def _refresh_signature_cache(self):
+        """
+        增量刷新签名缓存 —— 只读「新增或改过」的文件。
+
+        朴素写法是每次 find_duplicate 都 load_all()，那是 O(n²) 次文件读：
+        实测保存 500 条记忆从 0.4s 涨到 15.6s。这里用 scandir 拿到的
+        (mtime, size) 当指纹，没变的文件直接复用上次算好的签名。
+        """
+        seen = set()
+        try:
+            entries = list(os.scandir(self.memory_dir))
+        except OSError:
+            return
+
+        for entry in entries:
+            if not entry.name.endswith(".md") or entry.name == self.MEMORY_INDEX_FILE:
+                continue
+            seen.add(entry.name)
+            try:
+                st = entry.stat()
+            except OSError:
+                continue
+            stamp = (st.st_mtime_ns, st.st_size)
+            cached = self._sig_cache.get(entry.name)
+            if cached and cached[0] == stamp:
+                continue  # 没变，复用
+            try:
+                raw = Path(entry.path).read_text(encoding="utf-8")
+                mem = Memory.from_markdown(raw, entry.path)
+            except Exception:
+                continue
+            if mem.name:
+                self._sig_cache[entry.name] = (stamp, mem.signature(), mem.name)
+
+        for gone in set(self._sig_cache) - seen:
+            del self._sig_cache[gone]
+
+    def find_duplicate(self, memory: Memory) -> Optional[Memory]:
+        """
+        按内容指纹找重复 —— 对应 OpenHarness add_memory_entry 的写入前比对。
+
+        只认「**不同名字、相同内容**」才算重复；同名视为更新，正常覆盖。
+        """
+        self._refresh_signature_cache()
+        sig = memory.signature()
+        for _stamp, cached_sig, cached_name in self._sig_cache.values():
+            if cached_sig == sig and cached_name != memory.name:
+                return self.get(cached_name)
+        return None
+
+    def save(self, memory: Memory, dedupe: bool = True) -> str:
+        """
+        保存（创建或更新）一条记忆。同时写文件 + 写 Milvus（连不上降级回文件）。
+
+        dedupe=True 时，内容与已有记忆完全重复（换个名字重写一遍）会跳过写入，
+        直接返回已有文件的路径 —— 记忆库长期不去重会自己淹死自己。
+        """
         self._ensure_dir()
+
+        if dedupe:
+            dup = self.find_duplicate(memory)
+            if dup is not None:
+                return dup.file_path or str(self.memory_dir / f"{dup.name}.md")
+
         file_path = self.memory_dir / f"{memory.name}.md"
         file_path.write_text(memory.to_markdown(), encoding="utf-8")
         self._update_index(memory)
@@ -125,6 +188,14 @@ class MemoryStore:
                 store = get_milvus_store()
                 if store.connected:
                     store.delete_memory(name)
+            except Exception:
+                pass
+
+        # 清掉这条记忆的使用统计，避免 usage_index.json 里留孤儿
+        if deleted:
+            try:
+                from .usage import prune_usage
+                prune_usage(self.memory_dir, [m.name for m in self.load_all()])
             except Exception:
                 pass
 

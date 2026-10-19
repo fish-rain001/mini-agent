@@ -36,7 +36,8 @@ from typing import AsyncGenerator, List, Optional, Dict, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 # 确保项目根目录在 path 中
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# 脚本在 test/ 下，项目根是上一级
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Benchmark 禁用 Milvus/Redis 外部服务，避免慢 + 污染真实数据
 os.environ["MILVUS_ENABLED"] = "false"
@@ -887,7 +888,7 @@ def bench_context_compression():
     test_grouping()
 
     # --- Token 估算 ---
-    @bench("6.4 Token estimation: ~chars/2")
+    @bench("6.4 Token estimation: ASCII ~chars/4, CJK ~chars/1.5")
     def test_token_estimate():
         from compact.compact import CompactManager
         from agent.config import Config
@@ -897,8 +898,11 @@ def bench_context_compression():
             {"role": "assistant", "content": "ok" * 200},       # 400 chars
         ]
         est = cm._estimate_tokens(msgs)
-        # 1500 chars / 2 = 750
-        assert 700 < est < 800, f"Expected ~750 tokens, got {est}"
+        # 纯 ASCII: 1500 chars / 4 = 375
+        assert 350 < est < 400, f"Expected ~375 tokens for ASCII, got {est}"
+        # CJK 按 1.5 字符/token 计，同样字符数应显著更高
+        cjk = cm._estimate_tokens([{"role": "user", "content": "中文" * 750}])
+        assert 950 < cjk < 1050, f"Expected ~1000 tokens for CJK, got {cjk}"
         return True
     test_token_estimate()
 
@@ -1143,10 +1147,12 @@ Content here with **markdown**.
     def test_perf_save():
         store = MemoryStore(tmpdir)
         for i in range(N):
+            # 内容必须各不相同：save() 带签名去重，内容相同只会写进第一条
             store.save(Memory(name=f"perf-{i}", description=f"perf desc {i}",
-                             content="x" * 100, memory_type="project"))
+                             content=f"perf content {i} " + "x" * 100,
+                             memory_type="project"))
         all_mems = store.load_all()
-        assert len(all_mems) >= N
+        assert len(all_mems) >= N, f"Expected >= {N}, got {len(all_mems)}"
         return N
     test_perf_save()
 

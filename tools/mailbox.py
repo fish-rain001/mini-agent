@@ -24,7 +24,10 @@ import os
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from utils.file_lock import exclusive_file_lock
 
 # ━━━ 消息类型 ━━━
 
@@ -96,6 +99,10 @@ class MailboxManager:
     def _inbox_path(self, agent_name: str) -> str:
         return os.path.join(self.mailbox_dir, f"{agent_name}.jsonl")
 
+    def _inbox_lock_path(self, agent_name: str) -> str:
+        """inbox 的锁文件 —— 独立于数据文件，drain 要在持锁期间做「读+清空」"""
+        return os.path.join(self.mailbox_dir, f"{agent_name}.jsonl.lock")
+
     # ━━━ 发送 ━━━
 
     def send(self, sender: str, recipient: str, msg_type: str,
@@ -112,8 +119,9 @@ class MailboxManager:
             request_id=request_id,
         )
         path = self._inbox_path(recipient)
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(self._msg_to_dict(msg), ensure_ascii=False) + "\n")
+        with exclusive_file_lock(Path(self._inbox_lock_path(recipient))):
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(self._msg_to_dict(msg), ensure_ascii=False) + "\n")
 
         self._known_agents.add(recipient)
         return msg
@@ -141,20 +149,23 @@ class MailboxManager:
         if not os.path.isfile(path):
             return []
 
+        # 「读取 + 清空」必须在同一把锁里完成 —— 否则两个 agent 并发 drain
+        # 同一个 inbox 时，后者清空掉的是前者已读之后新到达的消息，消息直接丢失。
         messages = []
-        with open(path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    try:
-                        data = json.loads(line)
-                        messages.append(self._dict_to_msg(data))
-                    except json.JSONDecodeError:
-                        continue
+        with exclusive_file_lock(Path(self._inbox_lock_path(agent_name))):
+            with open(path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        try:
+                            data = json.loads(line)
+                            messages.append(self._dict_to_msg(data))
+                        except json.JSONDecodeError:
+                            continue
 
-        # 清空文件（已消费）
-        with open(path, "w", encoding="utf-8") as f:
-            pass
+            # 清空文件（已消费）
+            with open(path, "w", encoding="utf-8") as f:
+                pass
 
         return messages
 

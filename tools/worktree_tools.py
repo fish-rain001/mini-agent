@@ -112,7 +112,7 @@ class EnterWorktreeTool(Tool):
                     is_error=True,
                 )
 
-            os.chdir(target_path)
+            switch_session_dir(context, target_path)
             return ToolResult(
                 content=f"Switched to existing worktree at {target_path}.",
             )
@@ -128,6 +128,10 @@ class EnterWorktreeTool(Tool):
         except Exception as e:
             return ToolResult(content=f"Error creating worktree: {e}", is_error=True)
 
+        # create_worktree_for_session 内部已经 os.chdir 过去了，但它在工具层之下、
+        # 拿不到 context。这里补齐其余三样，否则文件工具还在主目录上操作。
+        switch_session_dir(context, session.worktree_path)
+
         branch_info = f" on branch {session.worktree_branch}" if session.worktree_branch else ""
         return ToolResult(
             content=(
@@ -142,6 +146,31 @@ class EnterWorktreeTool(Tool):
 # ================================================================
 # ExitWorktreeTool —— 对应 ExitWorktreeTool.ts
 # ================================================================
+
+def switch_session_dir(context, new_dir: str) -> None:
+    """
+    把整个会话切换到 new_dir —— 隔离区切换的唯一入口。
+
+    只 os.chdir 是不够的：工具解析相对路径用的是 context.working_dir，
+    不是进程 cwd。只改其中一个，就会出现「Bash 在隔离区、Read/Write 在主目录」
+    这种半隔离状态 —— Agent 以为自己在隔离区干活，改动却落在主目录上。
+
+    四样东西必须一起走：
+      1. 进程 cwd        —— Bash 子进程继承它
+      2. context.working_dir —— 文件工具（Read/Write/Edit/Glob/Grep）解析相对路径的基准
+      3. mailbox         —— 模块级单例，得按新目录重建
+      4. .tasks / teams  —— 分别读 context.working_dir，跟着 2 一起生效
+    """
+    import os
+    os.chdir(new_dir)
+    if context is not None:
+        context.working_dir = new_dir
+    try:
+        from tools.mailbox import init_mailbox
+        init_mailbox(new_dir)
+    except Exception:
+        pass  # mailbox 重建失败不该让切换本身失败
+
 
 class ExitWorktreeTool(Tool):
     """
@@ -270,6 +299,9 @@ class ExitWorktreeTool(Tool):
 
         if action == "keep":
             await keep_worktree()
+            # keep_worktree/cleanup_worktree 内部已 chdir 回 original_cwd，
+            # 这里补齐 context.working_dir + mailbox，保持四样同步
+            switch_session_dir(context, original_cwd)
 
             return ToolResult(
                 content=(
@@ -282,6 +314,7 @@ class ExitWorktreeTool(Tool):
         # action == "remove"
         await cleanup_worktree()
         save_worktree_state(None)
+        switch_session_dir(context, original_cwd)
 
         discard_parts = []
         if commits > 0:

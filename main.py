@@ -115,7 +115,8 @@ def build_everything(config: Config):
     registry = ToolRegistry()
     # 顺序对齐 getAllBaseTools(): Agent, TaskOutput, Bash, Glob, Grep, ExitPlan, Read, Edit, Write, ...
     registry.register_all([
-        AgentTool(config=config, tool_registry=registry),
+        AgentTool(config=config, tool_registry=registry,
+                  task_store=task_store, task_runner=task_runner),
         TaskOutputTool(task_store, task_runner),
         BashTool(),
         GlobTool(),
@@ -131,7 +132,7 @@ def build_everything(config: Config):
         TaskStopTool(task_store, task_runner),
         AskUserQuestionTool(),
         EnterPlanModeTool(),
-        TaskCreateTool(task_store, task_runner),
+        TaskCreateTool(task_store, task_runner, config=config, tool_registry=registry),
         BriefTool(),
         # ---- 新增工具（对齐 cc-haha-main 工具集） ----
         EnterWorktreeTool(),

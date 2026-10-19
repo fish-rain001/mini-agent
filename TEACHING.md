@@ -9,7 +9,7 @@
    - [3. Permission System — Bash "sudo apt install nginx" 完整链](#3-permission-system--权限系统)
    - [4. Prompt Builder — 启动时系统提示怎么拼出来](#4-prompt-builder--系统提示构建)
    - [5. Skill System — 触碰 .py 文件自动激活 code-review](#5-skill-system--技能插件系统)
-   - [6. Memory — "帮我改 config.py" 记忆检索注入 + 时效标记](#6-memory--记忆系统)
+   - [6. Memory — "帮我改 src/main.py" 记忆检索注入 + 时效标记](#6-memory--记忆系统)
    - [7. Context Compression — 30 轮对话触发 AutoCompact](#7-context-compression--上下文压缩)
    - [8. Session/Dream — 对话记录、恢复、崩溃修复、元数据](#8-session--会话管理)
    - [9. Background Tasks — 后台任务 + Autonomous Agent 自主任务发现 + Idle/Shutdown 状态机](#9-background-tasks--后台任务)
@@ -20,6 +20,8 @@
    - [14. ClaudeMD Hierarchical Loading — 三层加载 + 条件规则延迟激活](#14-claudemd-hierarchical-loading--三层加载--条件规则延迟激活)
    - [15. Tool Reference — Read/Glob/Grep/Bash/PowerShell/TodoWrite/WebFetch/WebSearch/AskUserQuestion/PlanMode/NotebookEdit/Brief/TerminalCapture/VerifyPlan/Config](#15-tool-reference--独立工具速查)
    - [16. Failure Handling — 重试退避 + 轮次上限 + 空响应 + 参数校验 + 中断](#16-failure-handling--agent-崩不掉的五道闸-)
+   - [17. 综合演示 — 一次跑通 8 个能力（真实输出）](#17-综合演示--一次跑通-8-个能力)
+   - [18. 集成 Benchmark — 单元测试全绿为什么还是跑不通](#18-集成-benchmark--单元测试全绿为什么还是跑不通-)
 
 
 ---
@@ -30,33 +32,6 @@
 
 **Mini-Agent 是 Claude Code CLI 的 Python 复刻版** —— 一个可以用自然语言驱动、自主调用工具完成任务的 AI 编程助手。
 
-
-
-### 为什么这个项目对你很重要？
-
-它包含了 **AI Agent 的几乎所有核心概念**：
-
-| 概念 | 对应模块 | 面试权重 |
-|------|----------|----------|
-| Agent Loop | `agent/loop.py` | ⭐⭐⭐⭐⭐ |
-| Tool Calling | `tools/` | ⭐⭐⭐⭐⭐ |
-| Prompt Engineering | `prompt/builder.py` | ⭐⭐⭐⭐⭐ |
-| Memory / RAG | `memory/` | ⭐⭐⭐⭐⭐ |
-| Plugin / Skill 系统 | `skills/` | ⭐⭐⭐⭐ |
-| Hook / 生命周期插件 | `hooks/` | ⭐⭐⭐⭐ |
-| Context Window 管理 | `compact/` | ⭐⭐⭐⭐ |
-| Session 管理 | `session/` | ⭐⭐⭐ |
-
-**学透这一个项目，你面试能讲的东西就非常多了。**
-
-### 只用了两个外部依赖
-
-```
-anthropic >= 0.80.0       ← 调用 LLM 的 SDK
-python-dotenv >= 1.0.0    ← 读取 .env 配置文件
-```
-
-其余全部用 Python 标准库（`asyncio`、`os`、`json`、`pathlib`...），没有数据库，没有 Web 框架，非常干净。
 
 ### 术语约定
 
@@ -97,11 +72,11 @@ python-dotenv >= 1.0.0    ← 读取 .env 配置文件
 ┌───────────┐ ┌──────────┐ ┌──────────┐
 │  Prompt   │ │  Agent   │ │  Tools   │
 │  Builder  │ │  Loop    │ │  系统    │
-│  系统提示  │ │  主循环   │ │  31个工具 │
+│  系统提示  │ │  主循环   │ │  33 个工具 │
 └─────┬─────┘ └────┬─────┘ └────┬─────┘
       │            │            │
       │   ┌────────┴────────┐   │
-      │   │  上下文压缩系统   │   │
+      │   │  上下文压缩系统  │   │
       │   │ Compact / Micro │   │
       │   └────────┬────────┘   │
       │            │            │
@@ -120,13 +95,13 @@ main.py:build_everything(config)
   │
   ├── ClaudeMdLoader           ← 加载 CLAUDE.md 指令文件（从用户目录 + 项目目录）
   ├── DreamService             ← 自动记忆提取服务（存储记忆）
-  ├── MemoryStore              ← 加载 memory/ 目录下所有记忆文件
+  ├── MemoryStore              ← 加载记忆（.md 文件兜底 + Milvus 向量检索）
   ├── SkillLoader              ← 加载 .claude/skills/*/SKILL.md
   ├── TaskStore + TaskRunner   ← 后台任务系统（启动后台子进程/子Agent）
-  ├── TranscriptStore          ← 对话记录存储 (JSONL 格式)
+  ├── TranscriptStore          ← 对话记录存储（JSONL 文件兜底 + Redis 双写）
   ├── SessionResume            ← 会话恢复管理器
   ├── ToolRegistry             ← 注册全部工具到一个字典里
-  ├── Hook 系统加载             ← 从 settings.json 加载所有 hook 事件配置
+  ├── Hook 系统加载             ← settings.json 分层加载（全局默认 + 项目合并）
   ├── PromptBuilder            ← 接收上面所有组件，准备动态构建系统提示
   └── AgentLoop                ← 接收配置和所有组件，启动主循环
 ```
@@ -153,7 +128,7 @@ main.py:build_everything(config)
 
 #### 第 1 步：main.py 等到用户打字，交给 AgentLoop
 
-[main.py:224-260](main.py#L224-L260)：
+[main.py:323-365](main.py#L323-L365)：
 
 ```python
 user_input = input("> ").strip()
@@ -167,22 +142,26 @@ async for chunk in loop.run(user_input):    # 把用户输入交给 AgentLoop
 
 #### 第 2 步：AgentLoop.run() — 准备运行环境和依赖
 
-[agent/loop.py:96-139](agent/loop.py#L96-L139)：
+[agent/loop.py:105-168](agent/loop.py#L105-L168)：
 
 ```python
-async def run(self, user_message, system_prompt=None):
+async def run(self, user_message, system_prompt=None,
+              agent_name="main", autonomous=False):
+    self._abort_signal.clear()                    # 上一轮的中断不影响这一轮
     context = ToolUseContext(                     # 工具执行时需要的环境信息
-        working_dir="e:/xqtd/cc-haha-main",      # 当前工作目录——所有相对路径的基准
-        abort_signal=asyncio.Event(),             # Ctrl+C 取消信号
+        working_dir=self.config.working_dir,      # 当前工作目录——所有相对路径的基准
+        abort_signal=self._abort_signal,          # Ctrl+C 取消信号（见第 16 章）
     )
     context.messages = [{"role":"user", "content": user_message}]
 
     sp = self.prompt_builder.build(user_message)  # 拼系统提示（见 Prompt Builder 模块）
-    tools = self.tool_registry.get_tool_schemas()  # 31 个工具的 name+description+schema
+    tools = self.tool_registry.get_tool_schemas()  # 33 个工具的 name+description+schema
 
-    async for chunk in self._run_loop(state, sp, tools):
+    async for chunk in self._run_loop(state, sp, tools, autonomous):
         yield chunk       # ← 把 _run_loop 的输出传给 main.py
 ```
+
+> `agent_name` 用于把这个 loop 注册进 mailbox（子 Agent 之间能互发消息，见第 11 章）；`autonomous=True` 时无工具调用不退出，改为进 IDLE 轮询任务队列（见第 9 章）。
 
 > 这里做的事情就叫"依赖注入的产物"——AgentLoop 在构建时已经拿到了所有组件（ToolRegistry、PromptBuilder、PermissionContext...），run() 只是把它们用起来。
 
@@ -190,7 +169,7 @@ async def run(self, user_message, system_prompt=None):
 
 #### 第 3 步：_run_loop() — 每轮的步骤（每轮 = 一次 LLM API 调用）
 
-[agent/loop.py:143-303](agent/loop.py#L143-L303)：
+[agent/loop.py:180-506](agent/loop.py#L180-L506)：
 
 ```python
 async def _run_loop(self, state, system_prompt, tools):
@@ -202,8 +181,15 @@ async def _run_loop(self, state, system_prompt, tools):
         self.task_poller.poll_and_inject(context.messages)
 ```
 
-> 检查所有后台任务状态。如果有刚完成的任务，自动把完成通知作为 tool_result 注入消息列表。
-> LLM 下一轮 API 调用时就能看到任务结果了。没有后台任务时跳过，零成本。
+> 检查所有后台任务状态。有刚完成的任务，就把完成通知作为**普通 user 文本消息**注入消息列表：
+>
+> ```
+> [Background Task a_ew84iv3x completed successfully, exit code 0, took 4.4s]
+>   Description: 统计 README
+>   Use TaskOutput(task_id='a_ew84iv3x') to read the full output.
+> ```
+>
+> 注意不能用 tool_result —— 后台任务的完成是个异步事件，不对应任何一次工具调用，`tool_use_id` 填什么都会让下一次 API 400（详见第 9 章）。没有后台任务时跳过，零成本。
 
 ```python
         # 步骤 2: tool_result_budget [line 168]
@@ -219,8 +205,8 @@ async def _run_loop(self, state, system_prompt, tools):
         context.messages = self.micro_compact.compact(context.messages)
 ```
 
-> 免费的上下文清理。遍历消息列表，找到 type="tool_result" 的块，不在最近 2 个之内的，把 content 替换为 `"[Old tool result content cleared]"`。
-> 5000 字符变 35 字符。LLM 还能看到"我调用过这个工具"，但看不到具体内容了。
+> 免费的上下文清理。遍历消息列表，找到 type="tool_result" 的块，不在**最近 5 个**之内的，把 content 替换为 `"[Old tool result content cleared]"`（`MicroCompact(keep_recent=5)`，[agent/loop.py:80](agent/loop.py#L80)）。
+> 5000 字符变 35 字符。LLM 还能看到"我调用过这个工具"，但看不到具体内容了——需要的话可以重新读，原始文件还在磁盘上。
 > 不调 LLM，纯字符串操作，零成本。
 
 ```python
@@ -228,8 +214,8 @@ async def _run_loop(self, state, system_prompt, tools):
         context = await self.compact_manager.check_and_compact(context, ...)
 ```
 
-> 检查是否真的快满了。估算 token 数（所有消息字符总长÷2），和阈值 144K 比较。
-> 超过阈值 → 调用 LLM 把早期对话总结成一段摘要。付费操作，不轻易触发。
+> 检查是否真的快满了。估算 token 数，和阈值 144K 比较。估算按字符类分开算——CJK ≈ 1.5 字符/token，其余 ≈ 4 字符/token（实测 1000 中文字 ≈ 666 token，1000 英文字符 ≈ 250 token）。
+> 超过阈值 → 调用 LLM 把早期对话（保留最后 2 组）完整轮次总结成一段摘要。付费操作，不轻易触发；失败时保持上下文原样不动（见第 7 章）。
 
 ```python
         # 步骤 5: 记忆检索 [line 184]
@@ -252,21 +238,25 @@ async def _run_loop(self, state, system_prompt, tools):
         response = await self._call_llm(system_prompt, context.messages, tools)
 ```
 
-[agent/loop.py:460-474](agent/loop.py#L460-L474) — `_call_llm()` 内部：
+[agent/loop.py:665-695](agent/loop.py#L665-L695) — `_call_llm()` 内部：
 
 ```python
 async def _call_llm(self, system_prompt, messages, tools):
-    response = await self.client.messages.create(
-        model="deepseek-v4-pro",
-        max_tokens=8000,         # LLM 最多回复 8000 token
-        system=system_prompt,    # 系统提示（~3000-5000 字符，由 PromptBuilder 拼出）
-        messages=messages,       # 对话历史（用户说的话 + 之前工具执行的结果）
-        tools=tools,             # 31 个工具的 name+description+input_schema
+    return await with_retry(          # ← 网络抖动/429/5xx 自动退避重试
+        lambda: self.client.messages.create(
+            model=self.config.model_id,
+            max_tokens=8000,         # LLM 最多回复 8000 token
+            system=system_prompt,    # 系统提示（~3000-5000 字符，由 PromptBuilder 拼出）
+            messages=messages,       # 对话历史（用户说的话 + 之前工具执行的结果）
+            tools=tools,             # 33 个工具的 name+description+input_schema
+        ),
+        on_retry=_note,
     )
-    return response
 ```
 
 > 一次 API 调用，三样东西一起发给 LLM。system 是一次性的告诉 LLM"你的角色和规则"，messages 是当前对话的所有上下文，tools 是 LLM 可以调用的所有工具列表。
+>
+> 注意传给 `with_retry` 的是 `lambda` 而不是 coroutine —— Python 的 coroutine 只能 await 一次，直接传结果第二次重试会报 `cannot reuse already awaited coroutine`。重试策略见第 16 章。
 
 ```python
         # 步骤 8: 解析 LLM 回复 [line 199]
@@ -303,7 +293,7 @@ async def _call_llm(self, system_prompt, messages, tools):
         batches = self._partition_tool_calls(tool_uses)
 ```
 
-[agent/loop.py:376-404](agent/loop.py#L376-L404) — `_partition_tool_calls()` 内部：
+[agent/loop.py:581-609](agent/loop.py#L581-L609) — `_partition_tool_calls()` 内部：
 
 ```python
 def _partition_tool_calls(self, tool_uses):
@@ -327,7 +317,7 @@ def _partition_tool_calls(self, tool_uses):
         tool, result = await self._execute_tool(tool_use, context)
 ```
 
-[agent/loop.py:478-540](agent/loop.py#L478-L540) — `_execute_tool()` 内部：
+[agent/loop.py:699-775](agent/loop.py#L699-L775) — `_execute_tool()` 内部：
 
 ```python
 async def _execute_tool(self, tool_use, context):
@@ -370,6 +360,8 @@ async def _execute_tool(self, tool_use, context):
 > 每次工具执行后，检查触碰了什么文件。如果 CLAUDE.md 或 Skill 有匹配的条件规则（`paths: ["*.py"]`），激活它们。下次 LLM 调用时，系统提示里就会包含新激活的规则或技能指令。条件规则不是启动时就注入的，是"碰到了才激活"。 如果不碰 .py 文件，LLM 永远不看到这条规则，省 token。碰了，规则立刻激活，后续轮次生效
 > 为什么不llm返回edit某个py，但是还没有调用edit，在这个时候激活？因为条件规则注入的是系统提示，影响的是 LLM 行为，不影响工具执行。llm返回{"type": "tool_use", "name": "Edit", "input": {"file_path": "foo.py", "old_string": "x=1", "new_string": "x=2"}} Edit 工具只是机械地执行字符串替换
 
+
+
 #### 循环的本质：Agentic Search — 为什么不需要 RAG？
 
 回头看这个 `while True` 循环，它不只是"执行工具"的流水线。它本身就是 **Agentic Search（智能搜索）** 的引擎：
@@ -404,7 +396,6 @@ async def _execute_tool(self, tool_use, context):
 
 ---
 
-#### 整条链回顾
 
 #### 整条链回顾
 
@@ -422,7 +413,7 @@ main.py: build_everything() —— 按 AgentLoop 参数顺序逐层创建
   │   └── 加载 .env → Config（API key、模型名、base URL）
   │
   ├── 🔧 运行时 ────────────────────────────────────────────
-  │   ├── ToolRegistry.register_all([Read, Edit, Write, Bash, ...共25个])
+  │   ├── ToolRegistry.register_all([Read, Edit, Write, Bash, ...共 33 个])
   │   └── TaskStore + TaskRunner + TaskPoller → 后台任务系统就绪
   │
   ├── 📝 注入文本（数据源，依赖简单，先创建）─────────────────
@@ -431,21 +422,23 @@ main.py: build_everything() —— 按 AgentLoop 参数顺序逐层创建
   │   ├── SkillLoader.load_all() → 扫描 .claude/skills/*/SKILL.md
   │   │     ├── 无条件技能 → 注入系统提示
   │   │     └── 条件技能（有 paths） → 放入"待激活区"
-  │   └── MemoryStore → 读 memory/ 下所有 .md 文件
+  │   └── MemoryStore → 读 memory/ 下所有 .md 文件 + Milvus 向量检索
+  │        记忆双写：文件（.md + MEMORY.md）兜底 + Milvus 向量（BGE-M3 稠密 + BM25 稀疏）
   │
   ├── 💾 持久化 ────────────────────────────────────────────
-  │   ├── TranscriptStore → 对话内容存储 (JSONL)
-  │   │     <project>/a1b2c3d4e5f6.jsonl ← 每条消息逐行追加
-  │   │     <project>/a1b2c3d4e5f6/subagents/ ← 子 Agent 转录
+  │   ├── TranscriptStore → 对话内容双写存储 (JSONL + Redis)
+  │   │     <project>/7d29a1e1e853.jsonl ← 每条消息逐行追加（文件兜底）
+  │   │     Redis session:{sid}:messages ← 同上内容（读优先 Redis，降级文件）
+  │   │     <project>/7d29a1e1e853/subagents/ ← 子 Agent 转录
   │   ├── SessionMetadata → sessions/index.json
-  │   │     存会话的"目录卡片"（标题/标签/时间戳），不存对话内容
-  │   ├── SessionResume → 依赖 TranscriptStore，读 JSONL 恢复对话
+  │   │     存会话的"目录卡片"（title/work_dir/时间戳），不存对话内容
+  │   ├── SessionResume → 依赖 TranscriptStore，读 Redis 优先恢复对话（降级 JSONL）
   │   └── DreamService  → 跨会话整理记忆（依赖 TranscriptStore）
   │
   ├── 📝 注入文本（消费者，依赖上面的组件，最后创建）─────────
   │   └── PromptBuilder(tool_registry, skill_loader, memory_store,
   │                      claude_md_loader, session_resume)
-  │        2 个构造参数 = 数据源，build() 时才拼成 13 段文本:
+  │        5 个构造参数 = 数据源，build() 时才拼成 13 段文本:
   │          tool_registry  ──→ ②(环境信息) + ⑥(技能引导)
   │          skill_loader   ──→ ⑥(技能引导)
   │          memory_store   ──→ ⑦(记忆索引 MEMORY.md)
@@ -454,8 +447,10 @@ main.py: build_everything() —— 按 AgentLoop 参数顺序逐层创建
   │        其余 ①③④⑤⑧⑨⑩⑪⑫⑬ 是硬编码文本
   │
   ├── 🔒 运行时拦截 ────────────────────────────────────────
-  │   ├── PermissionContext → 从 settings.json 加载权限规则
-  │   └── Hook 配置 → 从 settings.json 加载所有 hook 事件
+  │   ├── PermissionContext → settings.json 分层加载权限规则
+  │   │     全局默认（mini-agent/settings.json）+ 项目覆盖合并
+  │   └── Hook 配置 → settings.json 分层加载所有 hook 事件
+  │         同上：全局默认 hook + 项目 hook 合并
   │
   └── 组装: AgentLoop 按角色分组的参数顺序注入 ──────────────
         │
@@ -463,12 +458,12 @@ main.py: build_everything() —— 按 AgentLoop 参数顺序逐层创建
           # 💿 启动配置
           config,
           # 🔧 运行时引擎
-          tool_registry,_execute_tool() 时按名字取工具实例执行
-          task_poller,
+          tool_registry,      # _execute_tool() 时按名字取工具实例执行
+          task_poller,        # 每轮注入后台任务/子 Agent 的完成通知
           # 📝 注入文本
           prompt_builder,
-          claude_md_loader,触碰 .py 时激活条件技能,
-          skill_loader,触碰 .py 时激活条件技能,
+          claude_md_loader,   # 触碰 .py 时激活条件规则
+          skill_loader,       # 触碰 .py 时激活条件技能
           # 🔒 运行时拦截
           permission_context,
           hook_configs,
@@ -479,8 +474,8 @@ main.py: build_everything() —— 按 AgentLoop 参数顺序逐层创建
         │
         │  📝 注入文本 = 影响 LLM 看到的系统提示/消息内容
         │  🔧 运行时   = 在 Agent Loop 运行期间被调用，控制行为
-        │  🔒 运行时   = 工具执行前拦截（权限）或事件触发（hook）
-        │  💾 持久化   = 写磁盘（JSONL / index.json）
+        │  🔒 运行时拦截 = 工具执行前拦截（权限）或事件触发（hook）
+        │  💾 持久化   = 写磁盘（JSONL 兜底）+ 云（Redis/Milvus）
         │  💿 启动配置 = 一次性配置，不参与运行时循环
         │
 main.py: DreamService.should_run()? → 过三道门 → fork 子Agent 整理记忆
@@ -496,7 +491,10 @@ main.py: while True:  ← 等待用户输入的循环（每次迭代 = 一次对
   ▼
 AgentLoop.run(user_input):
   │
+  ├── self._abort_signal.clear() —— 上轮中断不影响这轮
   ├── 创建 ToolUseContext（working_dir、abort_signal）
+  │     abort_signal 建在 loop 上而非每次新建，
+  │     外部 Ctrl+C 处理器才拿得到句柄
   ├── PromptBuilder.build(user_input) → 组装系统提示 (~18KB)
   │     静态7段 + 动态13段（见下）+ CLAUDE.md + Session摘要
   │     ┌─────────────────────────────────────────────┐
@@ -520,7 +518,7 @@ AgentLoop.run(user_input):
   │     │   + Session 摘要  → append 末尾               │
   │     │   + extra_context → append 末尾               │
   │     └─────────────────────────────────────────────┘
-  ├── ToolRegistry.get_tool_schemas() → 25个工具的 name+desc+schema
+  ├── ToolRegistry.get_tool_schemas() → 33 个工具的 name+desc+schema
   ├── TranscriptStore 记录 session 元数据 + 保存用户消息
   └── 进入 _run_loop()
 
@@ -532,25 +530,41 @@ _run_loop() while True:
   │
   ├─────────────────── 第 1 轮 ───────────────────┤
   │                                               │
-  ├── ① TaskPoller 轮询（无后台任务则跳过）         │
+  ├── ⓪ 闸门（轮次最顶端，见第 16 章）              │
+  │     ├ abort_signal.is_set()? → [Aborted] 退出  │
+  │     └ turn > max_turns(50)?  → 停止             │
+  ├── ① 消息轮询 —— 三个来源合并注入                │
+  │     ├ TaskPoller: 后台任务/子 Agent 完成通知    │
+  │     │   （普通 user 文本，不是 tool_result）    │
+  │     ├ mailbox: 队友消息 / shutdown 协议         │
+  │     └ 异步 hook 回执                            │
   ├── ② tool_result_budget（第1轮无工具结果，跳过） │
   ├── ③ MicroCompact（第1轮无工具结果，跳过）        │
   ├── ④ AutoCompact 检查（token 远未超阈值，跳过）   │
-  ├── ⑤ 记忆检索（根据用户消息调 LLM 选相关记忆注入）│
+  │     失败时 passthrough 保原样，连续 3 次熔断     │
+  ├── ⑤ 记忆检索（向量优先，Milvus 不可用降级 LLM   │
+  │     直选；命中的记忆打 usage 点）                │
   ├── ⑥ 消息规范化（合并连续user、过滤空assistant、  │
   │     过滤 thinking 块）                          │
   ├── ⑦ 调用 LLM（system + messages + tools）       │
+  │     with_retry 包裹: 网络/429/5xx 退避重试      │
+  │     重试耗尽 → [API call failed] 优雅退出       │
   ├── ⑧ 解析: text(yield给main展示) + tool_use(收集) │
+  │     两者皆空 → 空响应，注入提示重试，3 次报错    │
   ├── ⑨ 检查是否结束 → 有 tool_use，继续            │
   ├── ⑩ 分区工具调用（Read 并行batch，Write 单独）   │
-  ├── ⑪ execute_tool():                             │
-  │     PreToolUse Hook → 权限检查 → tool.call()    │
+  │     并行用 gather(return_exceptions=True)       │
+  ├── ⑪ execute_tool() 四道关卡:                    │
+  │     参数校验(jsonschema) → PreToolUse Hook      │
+  │       → 权限检查 → tool.call()                  │
+  │     任何一道拦下 → is_error 结果回填模型         │
   ├── ⑫ 工具结果追加到 messages（role: "user"）      │
   ├── ⑬ 条件规则/技能发现（触碰 .py？激活对应规则）  │
   │                                               │
   ├─────────────────── 第 2 轮 ───────────────────┤
   │                                               │
-  ├── ① TaskPoller 轮询                             │
+  ├── ⓪ 闸门（未中断，turn=2 < 50，放行）           │
+  ├── ① 消息轮询                                    │
   ├── ② tool_result_budget（结果不超5万字，跳过）    │
   ├── ③ MicroCompact（仅1个结果，保留最近5个，跳过） │
   ├── ④ AutoCompact 检查                            │
@@ -558,8 +572,9 @@ _run_loop() while True:
   ├── ⑥ 消息规范化                                  │
   ├── ⑦ 调用 LLM（消息里包含了上一轮的文件内容 +     │
   │     新激活的条件规则）                           │
-  ├── ⑧ 解析: 只有 text，没有 tool_use               │
-  └── ⑨ 检查是否结束 → 无 tool_use → return 退出    │
+  ├── ⑧ 解析: 有 text，没有 tool_use                 │
+  └── ⑨ 检查是否结束 → 无 tool_use 且有文本          │
+        → return 退出（若文本也为空则算空响应）      │
                                                   │
 ╔══════════════════════════════════════════════════╗
 ║                    Loop 后                        ║
@@ -571,17 +586,22 @@ _run_loop() return → AgentLoop.run() 结束 → async for 退出
 main.py: 收到最终文本 → print() → 用户看到结果
   │
   ├── 对话结束，TranscriptStore 已保存完整对话记录
-  │    （每次 assistant 回复 + 工具结果后都实时追加 JSONL）
+  │    （每次 assistant 回复 + 工具结果后都实时双写：JSONL + Redis）
   │
   ├── MemoryExtractor: 启动子 Agent 分析刚结束的对话
   │    → 有值得记住的新信息？
   │    → 写新 .md 到 memory/ → 更新 MEMORY.md 索引
+  │    → 同步记忆到 Milvus（提取后 sync_to_milvus，向量检索用）
+  │       写入前算内容签名比对，换个名字重写一遍的
+  │       重复记忆会被跳过（见第 6 章）
   │    → 没有则跳过
   │
   └── 回到 while True 顶部 → input() 等待下一条用户输入
        │
        ├── 用户输入新问题 → 再次进入 AgentLoop.run()
-       └── 用户输入 /exit 或 Ctrl+C → 程序退出
+       ├── 运行期间 Ctrl+C → request_abort() → 下一轮边界处
+       │    优雅退出（转录完整，可 /resume 续跑）
+       └── 提示符处 /exit 或 Ctrl+C → 程序退出
 ```
 
 > **关键点：**
@@ -590,7 +610,7 @@ main.py: 收到最终文本 → print() → 用户看到结果
 > - **Loop 后** MemoryExtractor 是每次对话都跑（轻量），DreamService 是启动时跑一次（重量，有过门条件）
 > - Transcript 保存在 Loop 中的 ⑦⑫ 步骤实时追加，不受 compact 影响——compact 只缩内存中的 messages，不动磁盘上的 JSONL
 > - **Agentic Search**：`while True` 让 LLM 可以"搜索 → 看结果 → 改写查询 → 再搜索"，不需要 RAG 或向量数据库
-### 2. Tool Calling — "把 config.py 的 port=3000 改成 8080" ⭐⭐⭐⭐⭐
+### 2. Tool Calling — "把 src/main.py 的 PORT 从 3000 改成 8080" ⭐⭐⭐⭐⭐
 
 **第 2 步：`edit_tool.py` 定义 EditTool → `main.py` 注册到 ToolRegistry → `registry.py` 转 schema → `loop.py` 发给 LLM → LLM 返回 tool_use → `_execute_tool()` 执行 → 结果注入 messages**
 
@@ -600,11 +620,19 @@ main.py: 收到最终文本 → print() → 用户看到结果
 
 `ToolRegistry.get_tool_schemas()` 把 Tool 对象的 name/description/input_schema 转成 Anthropic API 格式的 tools 参数。LLM 返回 tool_use block 后，`_execute_tool()` 从 registry 取出 Tool 实例，调 `tool.call(input_data, context)` 执行，结果通过 `map_result_to_block_param()` 序列化为 tool_result 注入 messages。
 
+> 本章用的是第 17 章综合演示里的真实场景：演示项目 `src/main.py` 内容是
+> ```python
+> PORT = 3000
+> API_KEY = "sk-test-broken"
+> ```
+> 给 Agent 的话是「读取 src/main.py，把 PORT 从 3000 改成 8080。只改这一处。」
+> 真实跑出来的工具轨迹是 `Executing: Read → Executing: Edit`，耗时 42.0s。
+
 ---
 
 #### 第 1 步：edit_tool.py 里定义工具的"名片"
 
-[tools/edit_tool.py:10-25](tools/edit_tool.py#L10-L25)：
+[tools/edit_tool.py:9-37](tools/edit_tool.py#L9-L37)：
 
 ```python
 class EditTool(Tool):
@@ -622,14 +650,18 @@ class EditTool(Tool):
             "type": "object",
             "properties": {
                 "file_path":  {"type": "string", "description": "要修改的文件"},
-                "old_string": {"type": "string", "description": "要被替换的文本"},
+                "old_string": {"type": "string", "description": "要被替换的文本（必须唯一匹配）"},
                 "new_string": {"type": "string", "description": "替换成什么"},
+                "replace_all": {"type": "boolean", "default": False,
+                                "description": "替换全部出现处，而不是要求唯一匹配"},
             },
             "required": ["file_path", "old_string", "new_string"],
         }
 ```
 
-> `input_schema` 告诉 LLM 传参的格式。`"type":"object"` 表示传一个对象，`"properties"` 列了三个字段，`"required"` 表示三个都必须填。
+> `input_schema` 告诉 LLM 传参的格式。`"type":"object"` 表示传一个对象，`"properties"` 列了四个字段，`"required"` 里的三个必须填，`replace_all` 可选。
+>
+> schema 不只是给 LLM 看的说明书，也是**执行前的校验依据**——`_validate_tool_input()` 会拿它做 jsonschema 全量校验，类型不对、超出 `minimum/maximum` 的参数在工具执行前就被拦下（见第 16 章）。
 > 这就是 JSON Schema——用 JSON 写的函数签名，相当于 Python 的 `def edit(file_path: str, old_string: str, new_string: str)`，但是给 LLM 看的。
 
 ```python
@@ -642,9 +674,9 @@ class EditTool(Tool):
 
 ---
 
-#### 第 2 步：main.py 把 31 个工具实例收集到一个注册表
+#### 第 2 步：main.py 把 33 个工具实例收集到一个注册表
 
-[main.py:102-141](main.py#L102-L141)：
+[main.py:117-152](main.py#L117-L152)：
 
 ```python
 registry = ToolRegistry()
@@ -652,7 +684,7 @@ registry.register_all([
     EditTool(),      # ← 实例对象，自带 name/description/input_schema/call
     ReadTool(),
     BashTool(),
-    ...31个
+    ...33 个
 ])
 loop = AgentLoop(config, registry, ...)
 ```
@@ -691,7 +723,7 @@ def get_tool_schemas(self):
 
 #### 第 4 步：loop.py 把工具列表塞进 API 请求
 
-[agent/loop.py:120](agent/loop.py#L120) → [agent/loop.py:467-473](agent/loop.py#L467-L473)：
+[agent/loop.py:120](agent/loop.py#L120) → [agent/loop.py:665-695](agent/loop.py#L665-L695)：
 
 ```python
 # loop.py
@@ -700,7 +732,7 @@ class AgentLoop:
         self.tool_registry = tool_registry   # ← 存到 self 上，在这个类的任何方法里都能用
 
     async def run(self, user_message):
-        tools = self.tool_registry.get_tool_schemas()  #  31 个工具 dict
+        tools = self.tool_registry.get_tool_schemas()  #  33 个工具 dict
 
     async def _execute_tool(self, tool_use, context):
         tool = self.tool_registry.get(tool_use.name)   # ← 这里也要用
@@ -708,18 +740,18 @@ class AgentLoop:
 # _call_llm() 里:
 response = await client.messages.create(
     model="deepseek-v4-pro",
-    messages=[{"role":"user","content":"把 config.py 的 port=3000 改成 8080"}],
-    tools=tools,    # ← 31 个工具全在这，每次 LLM 调用都传
+    messages=[{"role":"user","content":"读取 src/main.py，把 PORT 从 3000 改成 8080"}],
+    tools=tools,    # ← 33 个工具全在这，每次 LLM 调用都传
 )
 ```
 
-> tools 列表每次 LLM 调用都作为参数传入。LLM 看到这 31 个描述，自己判断该用哪个。
+> tools 列表每次 LLM 调用都作为参数传入。LLM 看到这 33 个描述，自己判断该用哪个。
 
 ---
 
 #### 第 5 步：LLM 看了所有 description，自己选 Edit
 
-LLM 收到 31 个工具的描述后，内部推理（训练出的能力，不是代码逻辑）：
+LLM 收到 33 个工具的描述后，内部推理（训练出的能力，不是代码逻辑）：
 
 ```
 "用户要改文件内容 →
@@ -734,7 +766,7 @@ LLM 返回：
 {
   "type": "tool_use",
   "name": "Edit",
-  "input": {"file_path": "config.py", "old_string": "port=3000", "new_string": "port=8080"}
+  "input": {"file_path": "src/main.py", "old_string": "PORT = 3000", "new_string": "PORT = 8080"}
 }
 ```
 
@@ -744,14 +776,14 @@ LLM 返回：
 
 #### 第 6 步：Agent Loop 根据 LLM 的选择去注册表找工具执行
 
-[agent/loop.py:485-533](agent/loop.py#L485-L533)：
+[agent/loop.py:699-775](agent/loop.py#L699-L775)：
 
 ```python
 tool = self.tool_registry.get("Edit")    # 从注册表取出 EditTool 实例
 input_data = {
-    "file_path": "config.py",
-    "old_string": "port=3000",
-    "new_string": "port=8080",
+    "file_path": "src/main.py",
+    "old_string": "PORT = 3000",
+    "new_string": "PORT = 8080",
 }                                        # ← LLM 给的，"做什么"
 context = ToolUseContext(...)            # ← Agent Loop 给的，"在哪做"
 
@@ -764,15 +796,15 @@ result = await tool.call(input_data, context)  # 执行
 
 #### 第 7 步：结果追加到消息列表，LLM 下一轮能看到
 
-[agent/loop.py:270-278](agent/loop.py#L270-L278)：
+[agent/loop.py:481](agent/loop.py#L481)：
 
 ```python
 context.messages.append({
     "role": "user",     # ← 工具结果是 user 角色
     "content": [{"type":"tool_result", "tool_use_id":"toolu_xxx",
-                 "content":"修改成功：port=3000 → port=8080"}]
+                 "content":"Edited src/main.py: 1 replacement(s)"}]
 })
-# 下一轮 LLM 看到: "[Tool Result] 修改成功：port=3000 → port=8080"
+# 下一轮 LLM 看到: "[Tool Result] Edited src/main.py: 1 replacement(s)"
 ```
 
 ---
@@ -783,9 +815,9 @@ context.messages.append({
 edit_tool.py                main.py              registry.py           loop.py
 name="Edit"         ──→  registry.register()  ──→ get_tool_schemas() ──→ client.messages.create()
 description="..."         EditTool实例            [{name:"Edit",...}]     [tools = self.tool_registry.get_tool_schemas(),
-input_schema()={...}                             只是为了获取参数给llm看    model="..."，messages="..."]         
-call()={执行代码}                                                         
-                                                                          │ 
+input_schema()={...}                             只是为了获取参数给llm看    model="..."，messages="..."]
+call()={执行代码}
+                                                                          │
                                                                           ▼
                                                                        LLM 自己选 Edit
                                                                           │
@@ -797,13 +829,13 @@ call()={执行代码}
 ```
 ### 3. Permission System — Bash "sudo apt install nginx"（default 模式）⭐⭐⭐⭐⭐
 
-**第 3 步：`settings.json` 配规则 → `loader.py` 读为 ToolPermissionContext → `context.py` 规则→模式→安全检查 三步决策 → `engine.py` 跑 PermissionRequest hook → `cli_handler.py` 终端交互 → 用户选"永久允许"写回 `settings.json`**
+**第 3 步：`settings.json` 配规则（全局默认 + 项目覆盖合并）→ `loader.py` 读为 ToolPermissionContext → `context.py` 规则→模式→安全检查 三步决策 → `engine.py` 跑 PermissionRequest hook → `cli_handler.py` 终端交互 → 用户选"永久允许"写回项目 `settings.json`**
 
 所属文件：`permissions/loader.py` — `load_settings()` → `_parse_rules()`
         `permissions/context.py` — `has_permissions_to_use_tool()` → `check_rule_based_permissions()` → `_tool_safety_check()`
         `permissions/cli_handler.py` — `handle_interactive_permission()` → `parse_permission_command()`
 
-`load_settings()` 从 settings.json 加载权限模式 + allow/deny/ask 规则 + PermissionRequest hook 配置。`has_permissions_to_use_tool()` 先跑规则检查（deny > ask > 安全检查），规则没意见再跑模式转换（bypass/plan/dontAsk/acceptEdits），最后还是 ask 就走 hook → CLI 交互。用户选"永久允许"时 `persist_permissions()` 写回 settings.json 持久化。
+`load_settings()` 分层加载 settings.json——先读全局默认（mini-agent 框架自带的 settings.json），再读项目目录的 settings.json，合并（mode 项目优先、rules 追加、hooks 合并）。`has_permissions_to_use_tool()` 先跑规则检查（deny > ask > 安全检查），规则没意见再跑模式转换（bypass/plan/dontAsk/acceptEdits），最后还是 ask 就走 hook → CLI 交互。用户选"永久允许"时 `persist_permissions()` 写回项目 settings.json 持久化。
 
 ---
 
@@ -843,7 +875,7 @@ call()={执行代码}
 
 #### 第 2 步：loader.py 读 settings.json，翻译成内存结构
 
-[permissions/loader.py:16-60](permissions/loader.py#L16-L60)：
+[permissions/loader.py:29-44](permissions/loader.py#L29-L44)：
 
 ```python
 def load_settings(project_root):
@@ -863,27 +895,77 @@ def load_settings(project_root):
 
 ---
 
+##### 非交互场景：mode 选错会让所有写操作失败
+
+上面那份是 mini-agent 自己的 `settings.json`，`mode` 是 `default`——写操作会走到第 3 步的终端交互确认。这在你手动敲命令时没问题，但**脚本化/非交互跑的时候会出事**。
+
+第 17 章的综合演示第一次跑就踩了这个坑：所有写操作被拒，Agent 反复重试后放弃，报告说「权限系统在等一个回复，但收到的是空字符串」。原因是 `handle_interactive_permission()` 从 stdin 读输入，非交互环境读到 `''`，解析不出 allow/deny，**fail-closed 一律拒绝**。
+
+所以演示项目用的是这份（[demo-project-a/settings.json]）：
+
+```json
+{
+  "permissions": {
+    "mode": "acceptEdits",
+    "rules": {
+      "allow": ["Read", "Glob", "Grep", "TodoWrite", "TaskOutput", "Agent",
+                "Bash:ls", "Bash:dir", "Bash:git status"],
+      "deny":  ["Bash:rm -rf /", "Bash:sudo", "Bash:curl"],
+      "ask":   ["WebFetch", "WebSearch"]
+    }
+  }
+}
+```
+
+`acceptEdits` 只对 `Edit`/`Write` 这两个工具、且原本判定为 `ask` 的情况生效，还要再跑一次 `_tool_safety_check` 才放行（[permissions/context.py:154-165](permissions/context.py#L154-L165)）。**deny 规则完全不受影响**——`Bash:sudo`、`Bash:curl` 照样被拒。
+
+这是「规则先跑、模式后调」的分工（[permissions/context.py:110-119](permissions/context.py#L110-L119)）：
+
+```python
+rule_result = await check_rule_based_permissions(...)   # ① deny > ask > 安全检查
+decision = rule_result if rule_result is not None else _apply_mode_and_allow_rules(...)
+# ② 模式转换只作用于 decision 是 ask 的情况
+```
+
+所有模式转换（bypass / plan / dontAsk / acceptEdits）的判断条件里都有 `isinstance(decision, PermissionAskDecision)` —— **它们只能改写"要问用户"的那些，改不了已经 deny 的**。
+
+> 连 `bypassPermissions` 也不例外，源码注释写得很直白：「deny 规则不可绕过, 但 ask → allow」（[permissions/context.py:121-131](permissions/context.py#L121-L131)）。而且被标记 `bypass_immune` 的危险命令（`rm -rf /`、`| bash`、输出重定向等）即使在 bypass 模式下也必须问用户。**放宽 mode 从来不等于放弃防线。**
+
+---
+
 #### 第 3 步：_execute_tool() 拦截 → _check_permission() 调度 → 内部走三个阶段
 
-`_execute_tool()` 是 Agent Loop 工具执行的入口。它做的第一件事就是调 `_check_permission()`——权限不通过，工具不执行。
+`_execute_tool()` 是 Agent Loop 工具执行的入口。权限检查是它的第三道关卡——前面还有参数校验和 PreToolUse hook。
 
-[agent/loop.py:510-528](agent/loop.py#L510-L528) — 外层：拦截点：
+[agent/loop.py:699-775](agent/loop.py#L699-L775) — 外层：四道关卡的顺序：
 
 ```python
 async def _execute_tool(self, tool_use, context):
-    if self.permission_context:
+    # ① 参数校验 —— 参数都不合法，没必要惊动 hook 和权限系统
+    validation_error = await self._validate_tool_input(tool, input_data, context)
+    if validation_error is not None:
+        return (tool, ToolResult(f"InputValidationError: {validation_error}", is_error=True))
+
+    # ② PreToolUse hook —— hook 可以直接阻止
+    pre_result = await self._run_pre_tool_use_hook(tool_name, input_data, tool_use.id)
+    if pre_result is not None and pre_result.behavior == "deny":
+        return (tool, ToolResult(f"Hook blocked: {pre_result.message}", is_error=True))
+
+    # ③ 权限检查 —— 从这里进入权限系统
+    if self.permission_context is not None:
         permission_result = await self._check_permission(tool_name, input_data)
-        # ← 从这里进入权限系统
-        if permission_result.behavior == "deny":
-            return (tool, ToolResult(is_error=True, content="Permission denied"))
-        if permission_result.behavior == "allow":
-            if permission_result.updated_input:
-                input_data = permission_result.updated_input
-    # 权限通过 → 执行工具
+        if behavior == "deny":
+            return (tool, ToolResult(f"Permission denied: {message}", is_error=True))
+        elif behavior == "allow" and updated_input is not None:
+            input_data = updated_input        # 权限系统可以改写参数
+
+    # ④ 三关都过 → 执行工具
     result = await tool.call(input_data, context)
 ```
 
-[agent/loop.py:544-599](agent/loop.py#L544-L599) — 内层：调度逻辑。`_check_permission()` 只做调度，具体逻辑全在子函数里：
+> 顺序不是随意的。校验放最前面，因为非法参数根本不该走到后面；hook 在权限之前，因为 hook 是用户自定义的拦截层，优先级高于通用权限规则。四道关卡任何一道拦下，都以 `is_error=True` 的 tool_result 回填给模型——而不是抛异常（见第 16 章）。
+
+[agent/loop.py:848-903](agent/loop.py#L848-L903) — 内层：调度逻辑。`_check_permission()` 只做调度，具体逻辑全在子函数里：
 
 ```python
 async def _check_permission(self, tool_name, input_data):
@@ -927,7 +1009,7 @@ _execute_tool()                    [agent/loop.py]
 async def check_rule_based_permissions(tool_name, tool_input, context):
     # 先提取"可以用来匹配规则"的字符串
     # Bash → 取 command 字段（如 "sudo apt install nginx"）
-    # Edit/Write → 取 file_path 字段（如 "config.py"）
+    # Edit/Write → 取 file_path 字段（如 "src/main.py"）
     content = _extract_rule_content(tool_name, tool_input)
 
     # 步骤 1a: deny 规则
@@ -1209,7 +1291,7 @@ async def execute_hooks(event, hook_input, hook_matchers, ...):
 
 hooks 全部跑完都没人决策 → `run_hooks()` 返回 None → loop.py 进入 CLI 交互。
 
-[permissions/cli_handler.py:195-230](permissions/cli_handler.py#L195-L230)：
+[permissions/cli_handler.py:31-100](permissions/cli_handler.py#L31-L100)：
 
 ```python
 # 1. 终端打印权限请求
@@ -1286,7 +1368,7 @@ settings.json 配规则 ──→ loader.py 加载到内存 ──→ context.py
                                                                      ▼     ▼     ▼
                                                                    allow  allow deny
                                                                   (一次) (永久→写文件)
-                                                                  
+
 
 
 ---
@@ -1304,7 +1386,7 @@ settings.json 配规则 ──→ loader.py 加载到内存 ──→ context.py
 
 #### 第 1 步：build_everything() 创建 PromptBuilder，把所有数据源传进去
 
-[main.py:143-148](main.py#L143-L148)：
+[main.py:160-164](main.py#L160-L164)：
 
 ```python
 prompt_builder = PromptBuilder(
@@ -1496,7 +1578,7 @@ dynamic_sections = [
 
     "Use TerminalCapture to review recent shell command outputs...",
     # → "不用重新执行命令就能回顾 Bash/PowerShell 历史输出，  LLM: "用 TerminalCapture 查一下上次 apt install 的输出"
-    
+
 ]
 ```
 
@@ -1515,7 +1597,7 @@ return "\n\n".join(all_sections)
 
 产出的字符串直接传到 API：
 
-[agent/loop.py:467-473](agent/loop.py#L467-L473)：
+[agent/loop.py:665-695](agent/loop.py#L665-L695)：
 
 ```python
 response = await self.client.messages.create(
@@ -1601,7 +1683,7 @@ def load_all(self):
 
 #### 第 3 步：loop.py 工具执行后检查条件激活
 
-[agent/loop.py:287-301](agent/loop.py#L287-L301)：
+[agent/loop.py:490-504](agent/loop.py#L490-L504)：
 
 ```python
 # 每次工具执行后:
@@ -1611,7 +1693,7 @@ if self.skill_loader:
     self.skill_loader.activate_conditional_for_paths(touched_files, cwd)
 ```
 
-[skills/loader.py:320-341](skills/loader.py#L320-L341)：
+[skills/loader.py:332-360](skills/loader.py#L332-L360)：
 
 ```python
 def activate_conditional_for_paths(self, file_paths, cwd):
@@ -1659,7 +1741,7 @@ async def call(self, input_data, context):
 
 ---
 
-### 6. Memory — "帮我改 config.py 的端口" → 记忆检索注入 ⭐⭐⭐⭐⭐
+### 6. Memory — "帮我改 src/main.py 的端口" → 记忆检索注入 ⭐⭐⭐⭐⭐
 
 **第 6 步：`loop.py` 每轮调 `_inject_memories()` → `recall.py` find_relevant() → LLM 从清单选相关记忆 → alreadySurfaced 去重 → `memory_age.py` 标时效 → 注入 system-reminder → 对话结束 `extractor.py` fork 子 Agent 自动提取新记忆**
 
@@ -1784,7 +1866,7 @@ if relevant:
 </system-reminder>"})
 ```
 
-> `_inject_memories` 从消息列表里取最新一条 user 消息作为 query（"帮我改 config.py 的端口"），传给 `find_relevant` 调 LLM 选。每轮都跑——alreadySurfaced 过滤掉前面轮次已注入过的记忆。
+> `_inject_memories` 从消息列表里取最新一条 user 消息作为 query（"帮我改 src/main.py 的端口"），传给 `find_relevant` 调 LLM 选。每轮都跑——alreadySurfaced 过滤掉前面轮次已注入过的记忆。
 
 ---
 
@@ -1856,21 +1938,21 @@ self._already_surfaced: set[str] = set()  # 存已注入记忆的文件路径
 一次对话 = 用户说一句话，Agent 可能需要 N 轮工具调用才完成
 
 第 1 轮 LLM 调用前:
-  find_relevant("帮我改 config.py 的端口")
+  find_relevant("帮我改 src/main.py 的端口")
     → _already_surfaced 是空的 {}
     → LLM 从清单中选出 ["project-architecture", "config-port"]
     → 注入 2 条记忆到 system-reminder
     → _already_surfaced 变成 {".../project-architecture.md", ".../config-port.md"}
 
 第 2 轮 LLM 调用前:
-  find_relevant("帮我改 config.py 的端口")    ← 同一个 query
+  find_relevant("帮我改 src/main.py 的端口")    ← 同一个 query
     → 过滤: 2 条已展示的都跳过
     → LLM 只能从剩余记忆中选择 ["python-style-guide"]
     → 注入 1 条新记忆
     → _already_surfaced 变成 {...3 条...}
 
 第 3 轮 LLM 调用前:
-  find_relevant("帮我改 config.py 的端口")
+  find_relevant("帮我改 src/main.py 的端口")
     → 过滤: 3 条全部跳过 → 没有新记忆了
     → 不注入任何 system-reminder
 ```
@@ -1912,7 +1994,7 @@ def format_recall_result(self, memories):
 > ### project-architecture
 > *项目架构*
 > *Saved 3 days ago*
-> 项目的端口号配置在 config.py 的 PORT 变量...
+> 项目的端口号配置在 src/main.py 的 PORT 变量...
 > ```
 >
 > 3 天前的记忆——LLM 知道"可能过时了，先验证再行动"。
@@ -1938,15 +2020,77 @@ class MemoryExtractor:
 
 ---
 
+#### 第 5 步：记忆的生命周期 —— 别让记忆库淹死自己
+
+只写不删的记忆库，跑几个月之后会变成一堆重复且过时的噪音，而且**你察觉不到**：检索照样能返回结果，只是返回的越来越不相关。三个机制配合解决这件事。
+
+**① 签名去重 —— 换个名字重写一遍不算新记忆**
+
+不同会话里提取记忆的子 Agent 很可能就同一件事写两遍，名字还不一样。[memory/types.py](memory/types.py) 给每条记忆算一个内容指纹：
+
+```python
+def signature(self) -> str:
+    normalized = " ".join(self.content.split()).lower()   # 压掉空白差异 + 大小写
+    payload = f"{self.memory_type}\n{normalized}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+```
+
+**指纹只算正文和类型，不含 name/description** —— 目的正是识别"换了个名字但内容一样"。`save()` 写入前比对，同指纹但不同名 → 跳过写入，返回已有文件路径；同名则视为更新，正常覆盖。
+
+> 参考实现 OpenHarness 把 signature 存进 frontmatter（它的记忆有 18 个字段）。mini-agent 的记忆文件只有 `name/description/type` 三个字段，是 Claude Code 的兼容格式，所以这里选择**按需计算不落盘**——不为了去重往文件格式里塞字段。
+
+朴素实现有个陷阱：每次 `save()` 都 `load_all()` 比对是 **O(n²) 次文件读**，实测保存 500 条记忆从 2.6s 涨到 15.6s。所以 [memory/store.py](memory/store.py) 用 `scandir` 拿到的 `(mtime, size)` 当指纹做增量缓存，只读"新增或改过"的文件。
+
+**② usage 统计 —— 记录哪条记忆真的被用过**
+
+[memory/usage.py](memory/usage.py) 在 `memory_dir/usage_index.json` 里记每条记忆的召回次数和最后召回时间：
+
+```json
+{
+  "demo-port-config": {"use_count": 2, "last_used_at": 1756...},
+  "demo-stack":       {"use_count": 1, "last_used_at": 1756...}
+}
+```
+
+打点在 recall 命中之后（[memory/recall.py](memory/recall.py) 的两条路径都打）。没有这个打点，usage 表永远是空的。
+
+**③ stale 候选 —— 给 dream 一个它自己看不到的信号**
+
+`find_stale_candidates()` 找出「60 天没被召回过、且历史上只用过 ≤1 次」的记忆，注入 dream 的 prompt 里作为**删除候选**。
+
+注意它只产出候选，**不删除任何东西** —— 删不删由 dream 的 LLM 判断。使用统计的作用是提供一个 LLM 无法从文件内容推断的信号：这条记忆写得再好，两个月没人用过。
+
+另外，从未被记录过的记忆不算 stale（可能是刚写入的）。
+
+**④ dream 备份回滚 —— 整理跑坏了能退回去**
+
+dream 是 fork 一个子 Agent 去**直接改写记忆文件**，跑坏了没有回头路。[session/dream.py](session/dream.py) 在启动前把 `memory/*.md` 复制到临时目录，异常时整体还原：
+
+```python
+backup_dir = self._backup_memories()
+try:
+    ... 跑 dream 子 agent ...
+except Exception as e:
+    self._restore_memories(backup_dir)     # 逐字节还原
+    self.rollback_lock(prior_mtime)
+    return f"Dream failed: {e}，记忆已还原到 dream 前的状态"
+
+diff = self._diff_memories(backup_dir)     # 正常结束则报告 added/changed/removed
+```
+
+只备份和还原 `.md`，不碰锁文件和 usage 统计——锁的回滚由 `rollback_lock` 单独负责，两者不要互相干扰。
+
+---
+
 #### 整条链回顾
 
 ```
 同一次对话内的 N 次 LLM 调用:
 
   第 1 次 LLM 调用:
-    _inject_memories() → find_relevant()从消息列表里取最新一条 user 消息作为 query（"帮我改 config.py 的端口"），传给 `find_relevant` 调 LLM 选。 → 选 [project-architecture, user-background]
+    _inject_memories() → find_relevant()从消息列表里取最新一条 user 消息作为 query（"帮我改 src/main.py 的端口"），传给 `find_relevant` 调 LLM 选。 → 选 [project-architecture, user-background]
     → 注入 <system-reminder> → _already_surfaced 标记这两条
-    
+
   第 2 次 LLM 调用:
     _inject_memories() → find_relevant() → 跳过已标记的 → 选 [deployment-guide]
     → 注入新的 → _already_surfaced 累加
@@ -2029,7 +2173,7 @@ def compact(self, messages):
 ```python
 async def check_and_compact(self, context, tool_registry):
     # 阶段 A: 检查是否超阈值
-    estimated = self._estimate_tokens(context.messages)   # 字符总长 / 2
+    estimated = self._estimate_tokens(context.messages)   # 按字符类分开估算
     threshold = 180000 * 0.8   # 144K
 
     if estimated < threshold:
@@ -2047,7 +2191,7 @@ keep = [msg for group in groups[-2:] for msg in group]           # 保留最后 
 to_summarize = [msg for group in groups[:-2] for msg in group]   # 其余给 LLM 总结
 
 summary = await self._generate_summary(to_summarize)  # 调 LLM
-# LLM 返回: "1.用户请求: 修改config.py端口 2.技术概念: Flask 3.文件: config.py, app.py..."
+# LLM 返回: "1.用户请求: 修改 src/main.py 端口 2.技术概念: Redis/Milvus 3.文件: src/main.py, README.md..."
 
 context.messages = [
     {"role":"user", "content": f"[Earlier conversation summary]\n{summary}"},
@@ -2055,9 +2199,64 @@ context.messages = [
 # 150K → ~20K，足够继续
 ```
 
-> 两阶段是同一个操作：先检查要不要压缩，要就立刻执行。估算用 `字符总长 / 2`，不精确但够用。宁可提前压缩，不要溢出报错。
+> 两阶段是同一个操作：先检查要不要压缩，要就立刻执行。宁可提前压缩，不要溢出报错。
 
 > 按 API round 分组后整组切，确保不会在 tool_use 和 tool_result 之间切一刀。分组逻辑见下文 AutoCompact 切分机制。
+
+---
+
+#### token 估算：为什么不能用单一常数
+
+真 tokenizer 太贵（每轮都要跑），所以用字符数估算。但**用几个字符换一个 token，取决于写的是什么语言**：
+
+| 内容 | 实际比值 | 用 `chars/2` 估 | 用 `chars/4` 估 |
+|---|---|---|---|
+| 英文 / 代码 / JSON | ≈ 4 字符/token | **高估 2 倍** → 过早压缩，白烧钱 | 准 |
+| 中文 | ≈ 1.5 字符/token | 略低估 | **低估 2.7 倍** → 真的会溢出 |
+
+所以 [compact/compact.py:329-351](compact/compact.py#L329-L351) 分类计数，而不是选一个常数：
+
+```python
+_CJK_RE = re.compile(r"[一-鿿぀-ヿ가-힯]")
+
+n_cjk = len(self._CJK_RE.findall(text))
+cjk += n_cjk
+other += len(text) - n_cjk
+...
+return int(cjk / 1.5 + other / 4)
+```
+
+> 这条是从对比 OpenHarness 时学到的教训 —— 它用的是 `(len+3)//4`，对英文项目完全正确，但**照抄到中英混合的项目里就成了 bug**。参考实现的常数往往带着它自己的使用场景，抄之前先问「它的场景和我一样吗」。
+
+---
+
+#### 压缩失败时，绝不能把失败结果写进上下文
+
+压缩是"用摘要替换历史"——这是个**破坏性操作**。所以它的失败处理有一条铁律：**失败时必须原样返回（passthrough），而不是把失败的产物写进去**。
+
+这里曾经有一个真实的 bug。[compact/compact.py](compact/compact.py) 里 `_generate_summary` 原本是这样的：
+
+```python
+except Exception as e:
+    return f"Summary failed: {str(e)}"     # ← 把错误当成摘要返回了
+```
+
+而调用方判断成功的方式是"字符串不以 `PROMPT_TOO_LONG` 开头"。于是压缩期间一次网络抖动，`"Summary failed: Connection error"` 就被当成合法摘要，替换掉除最后 2 轮之外的**全部历史**——而且静默发生，用户只看到 `[Compact done: 80 messages → 1 summary]`。
+
+修法是让返回值变成明确的三态（[compact/compact.py:207-210](compact/compact.py#L207-L210)）：
+
+```python
+str                      → 摘要正文
+_PROMPT_TOO_LONG_PREFIX  → 上下文超限，调用方丢弃最旧一组后重试
+None                     → 其它失败，调用方保持原上下文不变
+```
+
+加上两道配套（对齐 OpenHarness 的 `COMPACT_TIMEOUT_SECONDS` / `MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES`）：
+
+- **25s 超时 + 2 次退避重试**（[compact.py:290-299](compact/compact.py#L290-L299)）：压缩用的是独立 client，走不到主循环的重试保护，得自己包一层
+- **连续 3 次失败熔断**（[compact.py:79](compact/compact.py#L79)、[:181](compact/compact.py#L181)）：上下文已经大到压不动时，每轮都重试压缩只是持续烧钱
+
+
 
 > **PTL 重试：** 如果连总结都放不下（LLM 返回 PROMPT_TOO_LONG），丢弃最前面 20% 的消息重试，最多 3 次。
 
@@ -2158,7 +2357,7 @@ Agent Loop 每轮:
 
 #### 第 1 步：每轮 LLM 调用后保存对话记录 + 元数据
 
-[agent/loop.py:223-227](agent/loop.py#L223-L227) — assistant 回复后保存：
+[agent/loop.py:366-371](agent/loop.py#L366-L371) — assistant 回复后保存：
 
 ```python
 # LLM 回复被加入 messages 后，立刻保存
@@ -2170,7 +2369,7 @@ if self.transcript_store:
 
 > 每次 LLM 回复完就存一份——如果 Agent 在中途崩溃，至少前面的对话没丢。
 
-[agent/loop.py:281-285](agent/loop.py#L281-L285) — 工具结果后保存：
+[agent/loop.py:483-488](agent/loop.py#L483-L488) — 工具结果后保存：
 
 ```python
 context.messages.extend(tool_results)
@@ -2198,28 +2397,28 @@ if self.session_metadata:
 
 > 每次运行 `main.py`（新的 session_id）首次 `run()` 时在 `sessions/index.json` 中建一条记录。同一进程内的后续对话（`run()`）只更新 `last_active_at`，不新建记录。记录包含：工作目录、标题（取第一条消息前 100 字）、创建时间和最后活跃时间。
 
-**index.json 结构：**
+**index.json 结构**（第 17 章演示跑完后的真实内容）：
 
 ```json
 {
   "sessions": {
-    "a1b2c3d4": {
-      "work_dir": "/home/me/project-x",
-      "title": "修登录页 bug",
-      "tags": ["bug-fix", "frontend"],
-      "created_at": "2026-07-01T10:00:00",
-      "last_active_at": "2026-07-01T14:30:00",
-      "message_count": 42,
-      "parent_session_id": null,
-      "branch_point": null
+    "7d29a1e1e853": {
+      "created_at": "2026-08-24T19:05:04.597897+00:00",
+      "last_active_at": "2026-08-24T19:05:04.597917+00:00",
+      "work_dir": "E:\\xqtd\\demo-project-a",
+      "title": "读取 src/main.py，把 PORT 从 3000 改成 8080。只改这一处，不要动别的。"
     }
   }
 }
 ```
+
+> `title` 直接取用户第一句话的前 100 字符（[main.py:307-311](main.py#L307-L311)），不额外调 LLM 生成标题——`/resume` 列表靠它认出"这是哪次对话"，够用就行。
+>
+> `upsert()` 还接受 `tags` / `message_count` / `parent_session_id` / `branch_point` 四个可选参数（[session/metadata.py:94-97](session/metadata.py#L94-L97)），只在传了值时才写进 entry。当前 [main.py:307-311](main.py#L307-L311) 只传了 `work_dir` 和 `title`，所以真实文件里看不到那四个字段——它们是给会话分支功能预留的接口。
 sessions/
 ├── index.json              ← SessionMetadata 管理（"目录卡片"）
-├── a1b2c3d4e5f6.jsonl      ← TranscriptStore 管理（"正文"）
-├── a1b2c3d4e5f6/           ← 子 Agent 会话单独存储
+├── 7d29a1e1e853.jsonl      ← TranscriptStore 管理（"正文"）
+├── 7d29a1e1e853/           ← 子 Agent 会话单独存储
 │   └── subagents/
 └── f6e5d4c3b2a1.jsonl
 
@@ -2298,7 +2497,7 @@ def _extract_last_todo_write(messages):
 
 ```
 /resume 后终端显示:
-  [completed]   修改 config.py 端口
+  [completed]   修改 src/main.py 端口
   [in_progress] 添加请求日志
   [pending]     跑单元测试
   ← 用户一眼就知道上次做到哪了，不需要问"刚才我们在干嘛来着"
@@ -2308,14 +2507,14 @@ def _extract_last_todo_write(messages):
 
 #### 第 4 步：main.py 启动时检查 DreamService
 
-[main.py:208-212](main.py#L208-L212)：
+[main.py:307-311](main.py#L307-L311)：
 
 ```python
 if dream_service.should_run():
     dream_result = await dream_service.run_dream()
 ```
 
-> 启动时如果三道门全过（24 小时 + 2 个新 session + 无并发），就创建一个子 Agent，让它分析 transcript JSONL，提取值得记住的信息写入 memory/ 目录。
+> 启动时如果三道门全过（24 小时 + 5 个新 session + 无并发），就创建一个子 Agent，让它分析 transcript JSONL，提取值得记住的信息写入 memory/ 目录。
 
 ---
 
@@ -2425,7 +2624,7 @@ class SessionMetadata:
 ```
 index.json 结构:
 {
-  "a1b2c3": {"title": "修 config.py bug", "work_dir": "/project",
+  "7d29a1e1e853": {"title": "读取 src/main.py，把 PORT 从 3000 改成 8080…", "work_dir": "E:/xqtd/demo-project-a",
               "tags": ["bug-fix"], "created": "2026-07-19T10:00:00"},
   "d4e5f6": {"title": "加日志功能", "work_dir": "/project",
               "tags": ["feature"], "created": "2026-07-19T11:00:00"}
@@ -2516,6 +2715,18 @@ class TaskPoller:
         if notifications:
             messages.extend(notifications)  # LLM 下轮 API 调用就会看到
 ```
+
+**通知是普通 user 消息，不是 tool_result** —— 这点很容易写错：
+
+```python
+# ✗ 错误：会让下一次 API 调用 400
+{"role": "user", "content": [{"type": "tool_result", "tool_use_id": ???, ...}]}
+
+# ✓ 正确：一段纯文本
+{"role": "user", "content": "[Background Task b_abc completed...]"}
+```
+
+`tool_use_id` 填什么都不对：填空串找不到配对的 `tool_use`；填创建任务那次调用的 id 更糟——那次调用**已经收到过** "Task created / launched in background" 的结果了，同一个 id 挂两条 `tool_result` 同样是 400。后台任务的完成是一个**异步事件**，它本来就不对应任何一次工具调用，所以只能是普通消息。
 
 逐轮追踪：
 
@@ -2793,13 +3004,13 @@ Agent 完成任务 → 进入 IDLE
 
 ### 10. Hook System — Agent 生命周期的插件系统 ⭐⭐⭐⭐
 
-**第 10 步：`settings.json` hooks 配置 → `loader.py` load_hook_configs() → `loop.py` 工具执行前调 _run_pre_tool_use_hook() → `engine.py` execute_hooks() 选匹配 matcher → 四种执行方式（command/prompt/agent/http）→ stdout JSON 决策 → allow/deny/block 回流**
+**第 10 步：`settings.json` hooks 配置（全局默认 + 项目覆盖合并）→ `loader.py` load_hook_configs() → `loop.py` 工具执行前调 _run_pre_tool_use_hook() → `engine.py` execute_hooks() 选匹配 matcher → 四种执行方式（command/prompt/agent/http）→ stdout JSON 决策 → allow/deny/block 回流**
 
 所属文件：`hooks/loader.py` — `load_hook_configs()` → `_parse_matchers()` → `_parse_command()`
         `hooks/engine.py` — `execute_hooks()` → `_exec_command()` / `_exec_prompt()` / `_exec_agent()` / `_exec_http()`
         `agent/loop.py` — `_run_pre_tool_use_hook()` → `_run_post_tool_use_hook()`
 
-启动时 `load_hook_configs()` 从 settings.json 解析所有 hook 事件配置为 `Dict[HookEvent, List[HookMatcher]]`。Agent Loop 在工具执行前调 `_run_pre_tool_use_hook()`，传入 HookInput（事件名、工具名、参数），`execute_hooks()` 筛选 matcher 匹配当前工具名的 HookMatcher，逐个执行 HookCommand（command 走子进程 stdin/stdout JSON、prompt 调 LLM 评估、agent 启子 AgentLoop、http 发 POST）。第一个返回 allow/deny/block 的 hook 终止后续执行。四个子系统：async_registry 管理异步 hook 的进程注册+轮询+超时回收；config_manager 提供事件元数据+分组+配置快照；session_hooks 管理会话级临时 hook；frontmatter_hooks 从 SKILL.md 和 Agent 定义中提取 hooks 注册。
+启动时 `load_hook_configs()` 分层加载 settings.json（全局默认 + 项目覆盖合并）解析所有 hook 事件配置为 `Dict[HookEvent, List[HookMatcher]]`。Agent Loop 在工具执行前调 `_run_pre_tool_use_hook()`，传入 HookInput（事件名、工具名、参数），`execute_hooks()` 筛选 matcher 匹配当前工具名的 HookMatcher，逐个执行 HookCommand（command 走子进程 stdin/stdout JSON、prompt 调 LLM 评估、agent 启子 AgentLoop、http 发 POST）。第一个返回 allow/deny/block 的 hook 终止后续执行。四个子系统：async_registry 管理异步 hook 的进程注册+轮询+超时回收；config_manager 提供事件元数据+分组+配置快照；session_hooks 管理会话级临时 hook；frontmatter_hooks 从 SKILL.md 和 Agent 定义中提取 hooks 注册。
 
 ---
 
@@ -2869,7 +3080,7 @@ Agent 完成任务 → 进入 IDLE
 
 #### 第 2 步：loader.py 读 settings.json，翻译成内存结构
 
-[hooks/loader.py:12-36](hooks/loader.py#L12-L36)：
+[hooks/loader.py:16-44](hooks/loader.py#L16-L44)：
 
 ```python
 def load_hook_configs(project_root: str) -> Dict[HookEvent, List[HookMatcher]]:
@@ -2892,7 +3103,7 @@ def load_hook_configs(project_root: str) -> Dict[HookEvent, List[HookMatcher]]:
 
 #### 第 3 步：main.py 加载并注入到 AgentLoop
 
-[main.py:160-183](main.py#L160-L183)：
+[main.py:175-193](main.py#L175-L193)：
 
 ```python
 all_hook_configs = load_hook_configs(config.working_dir)  # 读 settings.json → 内存
@@ -2970,7 +3181,7 @@ output = _parse_output(stdout_str)
 
 > 子进程通过 **stdin** 收到完整的 hook 上下文（事件名、工具名、参数、工作目录…），通过 **stdout** 返回决策。这是 hook 和 Agent 之间的唯一通信协议。
 
-**子进程返回的 JSON 格式**（[hooks/engine.py:389-445](hooks/engine.py#L389-L445) `_parse_output()`）：
+**子进程返回的 JSON 格式**（[hooks/engine.py:389-444](hooks/engine.py#L389-L444) `_parse_output()`）：
 
 ```json
 // 标准格式：让 Agent 做决策
@@ -2980,10 +3191,10 @@ output = _parse_output(stdout_str)
       "behavior": "allow",
       "message": "文件路径在白名单中",
       "updatedInput": {},
-      "updatedPermissions": [{"tool": "Write:config.py", "rule": "allow"}]
+      "updatedPermissions": [{"tool": "Write:src/main.py", "rule": "allow"}]
     }
   },
-  "systemMessage": "已自动放行 config.py 的写入操作",
+  "systemMessage": "已自动放行 src/main.py 的写入操作",
   "continue": true
 }
 
@@ -3000,7 +3211,7 @@ output = _parse_output(stdout_str)
 
 #### 第 6 步：loop.py 中三个 hook 触发点——工具执行生命周期
 
-[agent/loop.py:502-540](agent/loop.py#L502-L540) — `_execute_tool()` 中的 hook 集成：
+[agent/loop.py:699-775](agent/loop.py#L699-L775) — `_execute_tool()` 中的 hook 集成：
 
 ```python
 async def _execute_tool(self, tool_use, context):
@@ -3035,7 +3246,7 @@ async def _execute_tool(self, tool_use, context):
 > - **PostToolUse** → 工具已执行成功，hook 只能**观察**（输出不阻塞流程）
 > - **PostToolUseFailure** → 工具执行失败，hook 记录/告警
 
-[agent/loop.py:643-669](agent/loop.py#L643-L669) — `_run_pre_tool_use_hook()` 实现：
+[agent/loop.py:947-973](agent/loop.py#L947-L973) — `_run_pre_tool_use_hook()` 实现：
 
 ```python
 async def _run_pre_tool_use_hook(self, tool_name, input_data, tool_use_id):
@@ -3280,9 +3491,17 @@ async def call(self, input_data, context):
                              agent_frontmatter={"hooks": agent_def["frontmatter"]["hooks"]},
                              agent_name=subagent_type)
 
-    # 创建子 AgentLoop —— 独立的对话上下文
-    sub_loop = AgentLoop(self._config, self._tool_registry)
+    # ━━━ 后台模式（默认）━━━
+    if run_in_background:
+        task = self._task_store.create("local_agent", description)
+        self._task_runner.launch(task, user_message=prompt,
+                                 config=self._config, tool_registry=self._tool_registry,
+                                 system_prompt=system_prompt, agent_name=agent_id)
+        return ToolResult(content=f"...launched in background.\n  Task ID: {task.id}\n...")
+        # ↑ 立刻返回，不等子 Agent 跑完
 
+    # ━━━ 同步模式（run_in_background=false）━━━
+    sub_loop = AgentLoop(self._config, self._tool_registry)
     all_output = []
     async for chunk in sub_loop.run(
         user_message=prompt,      # ← 主 Agent 给的任务描述
@@ -3293,9 +3512,29 @@ async def call(self, input_data, context):
     return ToolResult(content=f"Sub-agent completed: {description}\n\n{result}")
 ```
 
-> **Harness 模式：** `.claude/agents/{type}.md` 存在时，system_prompt 从文件读取——主 Agent 只决定"启动哪个类型"，不能改写子 Agent 的行为指令。`.md` 文件不存在时回退到主 Agent 自行编写 prompt，保证临时一次性子 Agent 也能正常创建。-
+> **Harness 模式：** `.claude/agents/{type}.md` 存在时，system_prompt 从文件读取——主 Agent 只决定"启动哪个类型"，不能改写子 Agent 的行为指令。`.md` 文件不存在时回退到主 Agent 自行编写 prompt，保证临时一次性子 Agent 也能正常创建。
 >
 > 和 Skill fork 模式一样——harness 控制边界，LLM 只负责决策"要不要启动"。
+
+---
+
+##### 为什么默认走后台
+
+同步模式那个 `async for` 会**等到子 Agent 把它自己的整个循环跑完**才返回。加上 AgentTool 的 `is_concurrency_safe` 是 False（不进并行批次），结果是：一次派 3 个子 Agent，它们一个接一个跑，总时间是 3 倍。
+
+```
+同步：  0s ──2s agent-1
+             2s ──4s agent-2
+                  4s ──6s agent-3      总计 6s
+
+后台：  0s ─┬─2s agent-1
+            ├─2s agent-2
+            └─2s agent-3               总计 2s
+```
+
+第 17 章的实测：3 个子 Agent 并行墙钟 **4.6s**，串行需 **11.8s**，spawn 本身只花 110ms。
+
+后台模式的结果靠 `TaskPoller` 每轮注入完成通知（第 9 章），模型再调 `TaskOutput` 取全文。**代价是多花 2 轮**——所以单个委托时传 `run_in_background=false` 反而更划算，工具 description 里也是这么引导模型的。
 
 ---
 
@@ -3306,7 +3545,8 @@ async def call(self, input_data, context):
 ```
 .claude/mailbox/
 ├── main.jsonl              ← 主 Agent 的 inbox（每行一条 JSON 消息）
-├── agent-a1b2c3d4.jsonl    ← 子 Agent 的 inbox
+├── agent-066c740f.jsonl    ← 子 Agent 的 inbox（每 spawn 一个建一个）
+├── agent-066c740f.jsonl.lock  ← 双层锁的锁文件（见下）
 └── requests.json           ← RequestStore（协议请求 pending/approved/rejected 状态）
 ```
 
@@ -3319,9 +3559,10 @@ class MailboxManager:
             f.write(json.dumps(msg) + "\n")
 
     def drain(self, agent_name):
-        """读出所有消息 → 清空文件 → 返回列表"""
-        messages = [解析每一行 JSONL]
-        open(path, "w").close()  # 已消费，清空
+        """读出所有消息 → 清空文件 → 返回列表（全程持锁，见下）"""
+        with exclusive_file_lock(锁文件):
+            messages = [解析每一行 JSONL]
+            open(path, "w").close()  # 已消费，清空
         return messages
 
     def broadcast(self, sender, msg_type, content):
@@ -3345,6 +3586,33 @@ SendMessage(to="Bob", message="asyncio 3.13 有哪些新特性？")
 ```
 
 > 旧版用内存字典 `_message_queues`，进程重启消息全丢。新版 JSONL 文件持久化——消息写磁盘，崩溃恢复后 inbox 仍在。`requests.json` 追踪协议请求状态，避免一次性消息丢失导致不一致。
+
+---
+
+##### 为什么 drain 必须持锁
+
+`drain` 是一个**读-改-写**序列：读出全部消息 → 清空文件。这两步之间如果有新消息到达，清空动作就会把它一起抹掉：
+
+```
+时刻 1   drainer A: 读出 [m1, m2]
+时刻 2   sender  B: 追加 m3          ← 挤在中间
+时刻 3   drainer A: 清空文件          ← m3 被抹掉，永远没人收到
+```
+
+所以 [tools/mailbox.py:155-168](tools/mailbox.py#L155-L168) 把「读 + 清空」整体放进一把锁，[send 的追加](tools/mailbox.py#L122)也持同一把锁。
+
+锁本身是双层的（[utils/file_lock.py](utils/file_lock.py)）——这一点值得单独记住：
+
+```python
+with _get_process_lock(路径):        # 第 1 层：进程内 threading.RLock
+    with _exclusive_windows_lock(...):  # 第 2 层：跨进程 msvcrt / fcntl
+```
+
+只有第 2 层是不够的。**Windows 的 `msvcrt.locking` 按进程判定，不按文件句柄**：同进程第二个线程锁同一区间会立刻抛 `OSError(36) Resource deadlock avoided`，而不是排队。而 mini-agent 的子 Agent 全是**同进程协程**，恰好落在这个盲区里——实测 12 线程并发发送会丢 29/180 条。
+
+> 这也解释了为什么参考实现 OpenHarness 只用单层文件锁就够：它的队友跑在**子进程**里。同样叫"文件锁"，防跨进程竞争和防线程竞争是两件事，抄之前要先确认并发模型是否一致。详见第 16 章「兜底代码的三个陷阱」。
+
+回归测试见 [test_resilience.py](test/test_resilience.py) 第 10 组：12 个发送线程 × 15 条 + 3 个 drain 线程并发，断言 180 条一条不少。
 
 #### 第 4 步：Agent Loop 轮询 inbox
 
@@ -3674,7 +3942,9 @@ LLM 调 `MCP(mcp_server="gateway", mcp_tool="fetch", url="https://example.com")`
 所属文件：`utils/worktree.py` — `create_worktree_for_session()` → `cleanup_worktree()` → `keep_worktree()` → `validate_worktree_slug()`
         `tools/worktree_tools.py` — `EnterWorktreeTool.call()` → `ExitWorktreeTool.call()`
 
-`create_worktree_for_session()` 执行 `git worktree add .claude/worktrees/{name} -b claude-worktree-{name}`，创建独立的 working directory。EnterWorktree 把 `context.working_dir` 切到 worktree 路径——所有后续文件操作（Read/Write/Edit/Bash）自然限定在 worktree 内。ExitWorktree(action="keep") 保留分支和目录，ExitWorktree(action="remove") 调 `cleanup_worktree()` 执行 `git worktree remove`，有未提交变更时需要 `discard_changes: true` 确认。可与 Agent 工具配合——子 agent 在 worktree 中运行，多个 worktree 并行实验互不干扰。
+`create_worktree_for_session()` 执行 `git worktree add -b worktree/{slug} .claude/worktrees/{slug} <当前分支>`，创建独立的 working directory。EnterWorktree 用 `os.chdir()` 把进程工作目录切到 worktree 路径——所有后续文件操作（Read/Write/Edit/Bash）自然限定在 worktree 内。ExitWorktree(action="keep") 保留分支和目录，ExitWorktree(action="remove") 调 `cleanup_worktree()` 执行 `git worktree remove`，有未提交变更时需要 `discard_changes: true` 确认。
+
+> **注意它不适合做多 Agent 并行隔离。** `_current_worktree_session` 是模块级单例，一次只能有一个活跃 worktree，语义是"当前会话切过去"而不是"每个子 Agent 一份"。子 Agent 是同进程协程、共享同一个 cwd，真要并行改文件得另想办法（参考实现 OpenHarness 在 autopilot 里是每张任务卡一个 worktree + 独立子进程）。
 
 ---
 
@@ -3744,10 +4014,10 @@ git log --oneline         # 看提交历史
 ```
 master（主分支）:  版本1 --- 版本2 --- 版本3
                                      \
-worktree/fix-sprint（新分支）:         \--- 修复 bug
+worktree/demo-sprint（新分支）:         \--- 修复 bug
 ```
 
-每个分支是一条独立的开发线。你在 `worktree/fix-sprint` 分支上改东西，`master` 分支一点不受影响。改完了用 `git merge` 把分支合回 master。
+每个分支是一条独立的开发线。你在 `worktree/demo-sprint` 分支上改东西，`master` 分支一点不受影响。改完了用 `git merge` 把分支合回 master。
 
 ```bash
 git branch              # 列出所有分支（当前分支前有 *）
@@ -3785,29 +4055,38 @@ worktree 做的三件事，全靠 git 提供：
 
 ```python
 @dataclass
-class WorktreeSession:
-    name: str              # worktree 名称（slug 格式，只含字母数字和横线）
-    path: str              # worktree 在磁盘上的绝对路径
-    branch: str            # 对应的 git 分支名
-    original_dir: str      # 进入前的原始工作目录
+class WorktreeSession:                 # utils/worktree.py:32-40
+    session_id: str
+    worktree_path: str                 # worktree 在磁盘上的绝对路径
+    worktree_branch: str = ""          # 对应的 git 分支名
+    original_cwd: str = ""             # 进入前的工作目录（Exit 时切回去）
+    original_head_commit: str = ""     # 进入时的 HEAD（Exit 安全检查用）
+    tmux_session_name: str = ""
 
-def create_worktree_for_session(name: str, base_ref: str = "fresh") -> WorktreeSession:
-    """创建 git worktree —— git worktree add <path> -b <branch>"""
-    worktree_path = f".claude/worktrees/{name}"
-    branch = f"claude-worktree-{name}"
-    # git worktree add <path> -b <branch> <base_ref>
-    subprocess.run(["git", "worktree", "add", worktree_path, "-b", branch, base])
+# 模块级状态 —— 一次只能有一个活跃 worktree
+_current_worktree_session: Optional[WorktreeSession] = None
 
-def cleanup_worktree(session: WorktreeSession):
-    """删除 worktree —— git worktree remove <path> --force"""
-    subprocess.run(["git", "worktree", "remove", session.path, "--force"])
+async def create_worktree_for_session(session_id: str, slug: str) -> WorktreeSession:
+    validate_worktree_slug(slug)                      # 非法直接抛 ValueError
+    cwd = os.getcwd()                                 # ← 注意：用的是 cwd，不是 context
 
-def keep_worktree(session: WorktreeSession):
-    """保留 worktree —— branch 和 worktree 目录都留在磁盘上"""
+    rc, current_branch, _ = await _run_git(["rev-parse", "--abbrev-ref", "HEAD"])
+    base_branch = current_branch if rc == 0 else "main"   # 从**当前分支**开叉
+    worktree_branch = f"worktree/{slug}"                  # 分支名固定这个前缀
 
-def validate_worktree_slug(name: str) -> bool:
-    """验证 worktree 名称合法性：只含字母、数字、点、下划线、横线，最长 64 字符"""
+    await _run_git(["worktree", "add", "-b", worktree_branch,
+                    worktree_path, base_branch], cwd=main_root)
 ```
+
+三个容易记错的点：
+
+| | 实际是 | 不是 |
+|---|---|---|
+| 分支名 | `worktree/{slug}` | ~~`claude-worktree-{name}`~~ |
+| 基准 | **当前分支**（`rev-parse --abbrev-ref HEAD`） | ~~可选 `base_ref="fresh"/"head"`~~，没有这个参数 |
+| 目录基准 | `os.getcwd()` | ~~`context.working_dir`~~ |
+
+`validate_worktree_slug()` 校验失败时**抛 `ValueError`**，不是返回 bool。slug 撞名时会自动追加随机后缀避让。
 
 ---
 
@@ -3815,45 +4094,71 @@ def validate_worktree_slug(name: str) -> bool:
 
 [tools/worktree_tools.py](tools/worktree_tools.py) — EnterWorktreeTool.call()：
 
+工具有 **两种模式**，`name` 建新的，`path` 切到已有的：
+
 ```python
 class EnterWorktreeTool(Tool):
     async def call(self, input_data, context):
-        name = input_data.get("name", f"wt_{uuid4().hex[:8]}")
+        if get_current_worktree_session() is not None:
+            return ToolResult("Error: Already in a worktree session. "
+                              "Use ExitWorktree to leave first.", is_error=True)
 
-        # 1. 创建 worktree → git worktree add .claude/worktrees/{name}
-        session = create_worktree_for_session(name, base_ref="fresh")
-        #    → branch: claude-worktree-{name}
-        #    → path: .claude/worktrees/{name}
+        # ━━ path 模式：切到已存在的 worktree ━━
+        if input_data.get("path"):
+            target_path = input_data["path"]
+            # 必须出现在 git worktree list 里 —— 防止被切到仓库外的任意目录
+            if target_path not in worktree_paths_from_git_list():
+                return ToolResult(f"Error: {target_path} is not a registered "
+                                  "worktree of this repository.", is_error=True)
+            os.chdir(target_path)
+            return ToolResult(f"Switched to existing worktree at {target_path}.")
 
-        # 2. 切换工作目录到 worktree
-        os.chdir(session.path)
-
-        # 3. 记录原始目录（ExitWorktree 时需要切回来）
-        session.original_dir = context.working_dir
-        context.working_dir = session.path
-        context.extra["worktree_session"] = session
-
-        return ToolResult(content=f"Entered worktree: {session.path}")
+        # ━━ name 模式：创建新 worktree ━━
+        slug = input_data.get("name") or _generate_random_slug()
+        session = await create_worktree_for_session(
+            session_id=getattr(context, "session_id", "unknown"), slug=slug)
+        return ToolResult(f"Created worktree at {session.worktree_path} "
+                          f"on branch {session.worktree_branch}. ...")
 ```
 
-> `base_ref="fresh"` 表示从 origin/main 分支创建。`base_ref="head"` 表示从当前 HEAD 创建。前者适合独立实验，后者适合在当前工作基础上继续。
+三个设计点：
+
+- **一次只能进一个**。`_current_worktree_session` 是模块级单例，已在 worktree 里再调 EnterWorktree 直接报错。这也意味着 worktree **不适合给多个子 Agent 做并行隔离**——它是"当前会话切过去"，不是"每个 Agent 一份"。
+- **`path` 模式要过 `git worktree list` 校验**。否则这个工具就成了任意 `os.chdir`，能把会话切到仓库外面去。
+- **切换靠 `os.chdir()`，不是改 `context.working_dir`**。下面第 3 步会说这个区别为什么重要。
 
 ---
 
 #### 第 3 步：在 worktree 中工作 —— 完全隔离
 
-进入 worktree 后，所有工具（Read, Write, Edit, Bash, Grep, Glob...）都通过 `context.working_dir` 获取工作目录。因为 `context.working_dir` 已被 EnterWorktree 改为 worktree 路径，所有文件操作自然限定在 worktree 内。
+隔离靠的是**四样东西一起切**，缺一样就是半隔离。切换的唯一入口是 `switch_session_dir()`（[tools/worktree_tools.py](tools/worktree_tools.py)）：
+
+```python
+def switch_session_dir(context, new_dir):
+    os.chdir(new_dir)                    # ① 进程 cwd —— Bash 子进程继承它
+    context.working_dir = new_dir        # ② 文件工具解析相对路径的基准
+    init_mailbox(new_dir)                # ③ mailbox 是模块级单例，得按新目录重建
+    # ④ .tasks / teams 各自读 context.working_dir，跟着 ② 一起生效
+```
+
+**为什么必须四样一起？** 只 `os.chdir` 而不改 `context.working_dir`，会出现最坏的一种状态：Bash 在隔离区里跑，而 Read/Write/Edit 仍然在主目录上操作。Agent 以为自己在隔离区干活，每一笔改动却落在主目录上——**这比没有隔离功能更危险**，因为用户以为有保护。
+
+这个 bug 真实存在过，是第 18 章的集成 benchmark 抓出来的：单元测试全绿（worktree 建得对、chdir 也对），但没有任何测试断言过"改动落在哪个目录"。
+
+第 17 章演示的真实结果：
 
 ```
-用户主工作区:  /project/
-Worktree:      /project/.claude/worktrees/exp-001/
-
-Read("config.py")  → /project/.claude/worktrees/exp-001/config.py
-Write("new.py")    → /project/.claude/worktrees/exp-001/new.py
-Bash("git status") → /project/.claude/worktrees/exp-001/
+主目录      E:\xqtd\demo-project-a\src\main.py         → PORT = 8080
+隔离区      ...\.claude\worktrees\demo-sprint\src\main.py → PORT = 9999
 ```
 
-> worktree 内的 git 操作也只影响 worktree 的分支。`git commit` 提交到 `claude-worktree-exp-001` 分支，主分支不受影响。
+同一个文件路径，两份内容，互不影响。worktree 内的 git 操作也只影响它自己的分支——提交进 `worktree/demo-sprint`，主分支纹丝不动。
+
+> ⚠️ **仍有一处未收口**：`create_worktree_for_session()` 决定"在哪里建 worktree"时用的是 `os.getcwd()`（[utils/worktree.py:139](utils/worktree.py#L139)），不是 `context.working_dir`。所以如果调用方设了 `config.working_dir` 却没先 `os.chdir` 过去，隔离区会建到**进程真实 cwd** 下面。
+>
+> 第 17 章的演示脚本因此必须先 `os.chdir(DEMO_DIR)`——早期版本没做，隔离区就建到了 mini-agent 自己的源码树里。
+>
+> 彻底的修法是给 `create_worktree_for_session` 加一个 base_dir 参数，由调用方传 `context.working_dir`。
 
 ---
 
@@ -3894,11 +4199,11 @@ class ExitWorktreeTool(Tool):
 
 ```
 Turn 1: LLM 调 EnterWorktree(name="fix-bug-123")
-        → git worktree add .claude/worktrees/fix-bug-123 -b claude-worktree-fix-bug-123
+        → git worktree add -b worktree/fix-bug-123 .claude/worktrees/fix-bug-123 <当前分支>
         → cwd 切换到 worktree 目录
 
 Turn 2-5: LLM 在 worktree 中工作
-        → Edit config.py, Write new_feature.py, Bash "npm test"
+        → Edit src/main.py, Write new_feature.py, Bash "python -m pytest"
         → 所有改动在 worktree 分支上，主分支不受影响
 
 Turn 6: 用户说 "这个方向不对，重来"
@@ -3915,28 +4220,33 @@ Turn 6: 用户说 "这个方向不对，重来"
 
 worktree 不是开发者手动敲命令用的，是 **Agent 在运行时通过工具自动调用**的。完整流程：
 
+下面是第 17 章综合演示第 6 阶段的真实过程（演示项目 `demo-project-a`）：
+
 ```
-用户对 mini-agent 说: "帮我修一下注册相关的几个 bug"
+第 1 轮 — 开隔离区:
+  → EnterWorktree(name="demo-sprint")
+  → create_worktree_for_session(slug="demo-sprint")
+  → git worktree add -b worktree/demo-sprint .claude/worktrees/demo-sprint <当前分支>
+  → os.chdir 到 .claude/worktrees/demo-sprint/
 
-第 1 轮 — LLM 决定开隔离区:
-  LLM 想: "要改多个文件，先开个 worktree 隔离，避免污染当前代码"
-  → 返回 tool_use: EnterWorktree(name="fix-sprint")
+  真实返回:
+  Created worktree at ...\demo-project-a\.claude/worktrees\demo-sprint
+  on branch worktree/demo-sprint. The session is now working in the worktree.
 
-AgentLoop 执行 EnterWorktreeTool.call():
-  → create_worktree_for_session(slug="fix-sprint")
-  → 内部执行 git worktree add -b worktree/fix-sprint .claude/worktrees/fix-sprint
-  → cwd 切到 .claude/worktrees/fix-sprint/
+第 2 轮 — 在隔离区里改代码:
+  → 隔离区 src/main.py 改成 PORT = 9999 / API_KEY = "sk-fixed-in-worktree"
 
-第 2-5 轮 — LLM 在隔离区里修 bug:
-  → Read("config.py") → 发现 API_KEY 配错了
-  → Edit("config.py", old="sk-test-broken", new="sk-live")
-  → Edit("src/auth.py") → 加输入验证
-  → Bash("python -m pytest") → 测试通过
+  此刻两份文件的真实内容:
+  隔离区  ...\worktrees\demo-sprint\src\main.py  →  PORT = 9999
+  主目录  ...\demo-project-a\src\main.py         →  PORT = 8080   ← 第 2 章改出来的，没被动过
 
-第 6 轮 — LLM 完成，退出隔离区:
+第 3 轮 — 退出，保留成果:
   → ExitWorktree(action="keep")
-  → cwd 切回主目录
-  → 告诉用户: "3 个 bug 已修复，代码在 worktree/fix-sprint 分支"
+  → os.chdir 切回主目录
+
+  真实返回:
+  Exited worktree. Your work is preserved at ...\worktrees\demo-sprint
+  on branch worktree/demo-sprint. Session is now back in ...\demo-project-a.
 ```
 
 **关键：这是 LLM 驱动的，不是开发者驱动的。** 用户只说"修一下 bug"，LLM 自己判断"需要隔离"，自己调 `EnterWorktree` 工具，框架自动执行 `git worktree add`，然后 LLM 在隔离区里 Read/Edit 修代码。整个过程用户看不到任何 git 命令。
@@ -3947,41 +4257,46 @@ AgentLoop 执行 EnterWorktreeTool.call():
 
 **前提：项目已经是 git 仓库**（`git init` + 首次 commit）。worktree 是 git 功能，所以必须先有仓库。
 
-执行 `EnterWorktree(name="fix-sprint")` 后：
+执行 `EnterWorktree(name="demo-sprint")` 后，演示项目的真实状态：
 
 ```
 $ git worktree list
-E:/.../mini-agent                                     cd625f0 [master]
-E:/.../mini-agent/.claude/worktrees/fix-sprint       cd625f0 [worktree/fix-sprint]
+E:/xqtd/demo-project-a                                 <sha> [master]
+E:/xqtd/demo-project-a/.claude/worktrees/demo-sprint   <sha> [worktree/demo-sprint]
 
 $ git branch
 * master
-+ worktree/fix-sprint
++ worktree/demo-sprint
 ```
 
-**worktree 目录里的文件分三类：**
+**worktree 目录里的文件分两类：**
 
 ```
-.claude/worktrees/fix-sprint/
-├── main.py            ← 第 1 类：git 自动检出（仓库里已有的文件）
-├── agent/loop.py      ← 第 1 类
-├── TEACHING.md        ← 第 1 类
-├── tools/...          ← 第 1 类
-├── config.py          ← 第 2 类：demo 埋的 bug 文件（Agent 修复的目标）
-├── src/
-│   ├── auth.py        ← 第 2 类：bug 文件
-│   └── email.py       ← 第 2 类：bug 文件
+.claude/worktrees/demo-sprint/
+├── README.md          ← 第 1 类：git 自动检出（仓库里已有的文件）
+├── settings.json      ← 第 1 类
+├── src/main.py        ← 第 1 类，进去后被改成 PORT = 9999
 └── .claude/
-    ├── mailbox/       ← 第 3 类：Agent 通信数据（在 worktree 里！）
-    ├── .tasks/        ← 第 3 类：任务文件（在 worktree 里！）
-    └── teams/         ← 第 3 类：团队配置（在 worktree 里！）
+    ├── mailbox/       ← 第 2 类：Agent 通信数据（在 worktree 里！）
+    ├── .tasks/        ← 第 2 类：任务文件（在 worktree 里！）
+    └── teams/         ← 第 2 类：团队配置（在 worktree 里！）
 ```
 
-**第 1 类：git 自动检出。** `git worktree add` 把仓库 master 分支的所有文件完整检出到 worktree 目录。你不用管拷哪些文件——git 整个仓库都搬过去。
+**第 1 类：git 自动检出。** `git worktree add` 把基准分支的所有文件完整检出到 worktree 目录。你不用管拷哪些文件——git 整个仓库都搬过去。演示里就是 `README.md` / `settings.json` / `src/main.py` 三个文件。
 
-**第 2 类：Agent 修复的目标文件。** demo 在 worktree 里埋了 3 个 bug 文件（`config.py`、`src/auth.py`、`src/email.py`），Agent 抢到任务后 Read/Edit 它们。
+**第 2 类：运行时协调数据。** mailbox（Agent 通信）、`.tasks`（任务）、teams（团队）是 Agent 干活时产生的数据。
 
-**第 3 类：运行时协调数据。** mailbox（Agent 通信）、`.tasks`（任务）、teams（团队）这些是 Agent 干活时产生的数据，**跟着 worktree 走**——Agent 在 worktree 里工作，这些数据就生成在 worktree 的 `.claude/` 里，而不是主目录。
+**它们跟随 worktree 切换**——`switch_session_dir()` 把三者一起带进隔离区：
+
+| | 目录怎么定的 | `EnterWorktree` 后 |
+|---|---|---|
+| mailbox | 模块级单例，切换时 `init_mailbox(new_dir)` 重建 | → 隔离区 |
+| `.tasks` | `TaskList(context.working_dir or 构造时的 project_dir)` | → 隔离区 |
+| teams | `_get_teams_dir(context.working_dir)` | → 隔离区 |
+
+于是「隔离区 = 一个完整的工作区」这个模型才成立：项目文件、Agent 通信、任务队列、团队配置全在里面，干完活整个目录删掉，主目录一点痕迹都没有。
+
+> **代价**：进了隔离区的 Agent 用的是隔离区的 mailbox，和外面的 Agent 不在同一个信箱里。所以整个团队要么都在隔离区里工作（`demo_full_workflow.py` 就是这么做的：先建 worktree，再在里面 spawn 队友），要么都在外面——不要一半一半。
 
 ```
 主目录 .claude/           worktree .claude/
@@ -3998,8 +4313,8 @@ $ git branch
 **Agent 干完活后：**
 
 ```
-主目录（master 分支）:  没有 config.py 改动，没有 mailbox，没有 .tasks，什么都没变
-worktree（worktree/fix-sprint 分支）:  有修复后的 config.py/auth.py/email.py + 完整的 mailbox/tasks/teams
+主目录（master 分支）:            src/main.py 仍是 PORT = 8080，什么都没变
+worktree（worktree/demo-sprint）:  src/main.py 是 PORT = 9999 + 完整的 mailbox/tasks/teams
 ```
 
 ---
@@ -4008,9 +4323,9 @@ worktree（worktree/fix-sprint 分支）:  有修复后的 config.py/auth.py/ema
 
 ```
 1. 主仓库: master 分支，代码干净
-2. LLM 调 EnterWorktree → git worktree add → 检出副本 + 开新分支 worktree/fix-sprint
-3. LLM 在 worktree 里修 bug → 改动都在 worktree/fix-sprint 分支
-4. 用户满意 → git merge worktree/fix-sprint（合回 master）
+2. LLM 调 EnterWorktree → git worktree add → 检出副本 + 开新分支 worktree/demo-sprint
+3. LLM 在 worktree 里修 bug → 改动都在 worktree/demo-sprint 分支
+4. 用户满意 → git merge worktree/demo-sprint（合回 master）
    用户不满意 → git worktree remove + git branch -D（全删，master 无影响）
 ```
 
@@ -4280,13 +4595,13 @@ def should_retry(err):
     if isinstance(err, (APIConnectionError, APITimeoutError)):
         return True                 # 网络抖动、keep-alive socket 失效
     status = getattr(err, "status_code", None)
-    if status == 429:  return True  # 限流，服务端会给 retry-after
-    if status in (408, 409): return True
-    return status >= 500            # 5xx 服务端错误，含 529 过载
-    # 400/401/403/404 → False：重试 10 次也不会变好
+    if status == 429:  return True  # 429 问得太快，被限流了，服务端会给 retry-after
+    if status in (408, 409): return True#408 等太久了，超时，409 状态冲突（比如同时改同一份东西）
+    return status >= 500            # 5xx 服务端错误
+    # 400/401/403/404 → False：重试 10 次也不会变好，400 请求本身写错（参数格式不对、缺字段）；401 没给凭证 / 没登录；403 有凭证但没权限；404 要找的东西不存在
 ```
 
-> 这个分类是重点。**不可重试的错误必须立刻抛出**——对一个 400 参数错误退避 10 次，只是把一个 1 秒的失败拖成 60 秒的失败。
+> 这个分类是重点。**不可重试的错误必须立刻抛出**——对一个 400 参数错误退避 10 次，只是把一个 1 秒的失败拖成3分钟的失败。
 
 [agent/retry.py:79-92](agent/retry.py#L79-L92) —— 退避时间怎么算：
 
@@ -4296,7 +4611,7 @@ def get_retry_delay(attempt, err):
     if retry_after is not None:
         return retry_after
 
-    delay = min(0.5 * (2 ** (attempt - 1)), 32.0)   # 2. 指数退避 0.5→1→2→4...→32s
+    delay = min(0.5 * (2 ** (attempt - 1)), 32.0)   # 2. 指数退避每次失败后等得更久 0.5→1→2→4...→32s
     return delay * (1 + random.random() * 0.25)     # 3. 叠加 25% 随机抖动
 ```
 
@@ -4306,9 +4621,9 @@ def get_retry_delay(attempt, err):
 |---|---|---|
 | 服从 `retry-after` | 服务端最清楚什么时候恢复 | 你猜的时间比它给的更差 |
 | 指数退避 | 服务端过载时给它喘息 | 定间隔重试等于持续加压 |
-| 随机 jitter | 打散重试时刻 | 多个 agent 同时被限流 → 同时重试 → 再次同时被限流 |
+| 随机抖动 | 打散重试时刻 | 多个 agent 同时被限流 → 同时重试 → 再次同时被限流 |
 
-第三条最容易被忽略：**没有 jitter，N 个 agent 会像节拍器一样步调一致地砸同一个尖峰**。
+第三条最容易被忽略：**没有抖动，N 个 agent 会像节拍器一样步调一致地砸同一个尖峰**。
 
 [agent/retry.py:94-118](agent/retry.py#L94-L118) —— 包装器本体只有十几行：
 
@@ -4432,8 +4747,7 @@ state.empty_response_count = 0    # 正常响应 → 清零，只惩罚"连续"�
 
 ---
 
-#### 第 5 步：参数校验 —— 让模型看懂自己错在哪
-
+#### 第 5 步：参数校验，在调用工具时进行
 模型漏传必填参数时，以前的路径是：
 
 ```
@@ -4450,63 +4764,32 @@ tool_use.input = {}  →  BashTool 里 input_data["command"]  →  KeyError: 'co
 async def _validate_tool_input(self, tool, input_data, context):
     schema = tool.input_schema() or {}
 
-    # 1. required 字段检查（源码用 zod safeParse 做完整类型校验，这里只做必填）
+    # 1. required 字段缺失 —— 单独处理，错误消息里带上可用参数列表
     missing = [f for f in schema.get("required", []) if f not in input_data]
     if missing:
         return (f"missing required parameter(s): {', '.join(missing)}. "
                 f"{tool.name} accepts: {', '.join(schema.get('properties', {}).keys())}")
 
-    # 2. 工具自定义校验（SkillTool 的是 async，两种都支持）
+    # 2. jsonschema 全量校验 —— 类型type: string、格式30s还是30、数值范围、枚举值gender = ["男", "女"]不能写直升机
+    try:
+        jsonschema.validate(input_data, schema)#拿模型提交的参数，和工具说明书对一下。比如command 应该是 string但是你给的是 number
+    except jsonschema.ValidationError as e:
+        field = ".".join(str(p) for p in e.absolute_path) or "(root)"#寻找哪一个参数有问题
+        return f"'{field}': {e.message}"#'command': 123 is not of type 'string'
+    except jsonschema.SchemaError:
+        pass    # schema 自身写错了不该挡住工具执行
+
+    # 3. 工具自定义校验，这个工具自己有没有特殊要求，比如Bash 工具——禁止危险命令
     error = tool.validate_input(input_data, context)
     if inspect.isawaitable(error):
         error = await error
     return error
 ```
 
-现在模型收到的是：
-
-```
-InputValidationError: missing required parameter(s): text. Echo accepts: text
-```
-
-**错误消息里带上可用参数列表**，模型下一轮就能改对。这是"回填给模型"这条路的精髓——错误消息是写给模型看的 prompt，不是写给日志看的。
 
 > 校验放在 PreToolUse hook **之前**：参数都不合法，没必要惊动 hook 和权限系统。
 
----
 
-#### 第 6 步：中断 —— 让 abort_signal 真的能被 set
-
-`abort_signal` 之前是个摆设：[agent/loop.py](agent/loop.py) 里创建了、检查了，但**运行路径上没有任何地方 `set()` 它**。
-
-修法分两半。loop 侧把信号从"每次 run 新建"改成"实例持有"，外部才拿得到句柄（[agent/loop.py:168-175](agent/loop.py#L168-L175)）：
-
-```python
-def request_abort(self):
-    """对应 QueryEngine.interrupt() → abortController.abort()"""
-    self._abort_signal.set()
-```
-
-main 侧在 agent 运行期间临时接管 SIGINT（[main.py:356-363](main.py#L356-L363)）：
-
-```python
-prev_sigint = signal.signal(signal.SIGINT, lambda _s, _f: loop.request_abort())
-try:
-    async for chunk in loop.run(user_input):
-        print(chunk, end="", flush=True)
-finally:
-    signal.signal(signal.SIGINT, prev_sigint)   # 回到提示符恢复原行为
-```
-
-三个设计点：
-
-- **只在运行期间替换**。回到 `> ` 输入提示符后恢复默认行为，Ctrl+C 依然是退出程序。
-- **处理器不抛异常**，只置位。这样循环是在轮次边界处**优雅退出**（transcript 完整、可 resume），而不是在随机位置被 KeyboardInterrupt 撕开。
-- **检查点放在轮次最顶端**（[agent/loop.py:205-209](agent/loop.py#L205-L209)）。放在 compact 之后的话，Ctrl+C 之后还会先跑一次 compact——那也是一次 API 调用，用户会觉得"我按了怎么没反应"。
-
-已知限制：**中断在轮次边界生效**，正在执行的 API 调用或 Bash 命令不会被强杀。按下去到真正停止，最长要等当前这一步跑完。
-
----
 
 #### 完整防御链
 
@@ -4517,6 +4800,9 @@ finally:
 │  ① abort_signal.is_set()  → [Aborted] 退出   │  ← Ctrl+C
 │  ② turn > max_turns       → 停止             │  ← 死循环
 └──────────────────────────────────────────────┘
+   ↓
+压缩（micro → auto）
+   └─ ⑥ 摘要失败 → passthrough 保持原上下文；连续 3 次 → 熔断
    ↓
 _call_llm()
    ├─ 网络/429/5xx  → with_retry 退避重试（最多 10 次，服从 retry-after）
@@ -4530,12 +4816,130 @@ _execute_tool()
    ├─ 未知工具名        → is_error 回填
    ├─ ⑤ 参数校验失败    → InputValidationError 回填（带可用参数列表）
    ├─ hook / 权限拒绝   → is_error 回填
-   └─ 工具内部抛异常    → is_error 回填
+   ├─ 工具内部抛异常    → is_error 回填
+   └─ ⑦ 逃逸到 gather   → return_exceptions=True，转 is_error，不连累兄弟工具
    ↓
 回到循环顶部
 ```
 
 **每一条路径的终点都不是 traceback**——要么回填给模型让它自己修，要么优雅退出让用户能 resume。
+
+---
+
+#### 第 6 步：request_abort —— 中断必须立即生效，不能等下一轮
+
+正确的中断是四层：
+
+```
+Ctrl+C
+  ↓
+① 告诉 Agent：取消
+  ↓
+② 停止产生新的 turn
+  ↓
+③ 取消正在等待的 LLM 请求
+  ↓
+④ 终止正在执行的工具 / subprocess
+```
+
+**① 记住当前活跃的 task，abort 时 cancel 它们**：[agent/loop.py:174-185](agent/loop.py#L174-L185)
+
+```python
+def request_abort(self):
+    self._abort_signal.set()
+    for task in list(self._active_tasks):
+        if not task.done():
+            task.cancel()                     # 立刻打断正在 await 的东西
+```
+
+**② LLM 请求包成 task**（第三层）：[agent/loop.py:333-346](agent/loop.py#L333-L346)
+
+```python
+llm_task = asyncio.create_task(self._call_llm(...))
+self._active_tasks.add(llm_task)
+try:
+    response = await llm_task
+except asyncio.CancelledError:
+    yield "\n[Aborted]\n"        # 请求被打断，立即退出，不等下一轮
+    return
+finally:
+    self._active_tasks.discard(llm_task)
+```
+
+这里有个容易踩的坑：`CancelledError` 继承的是 `BaseException`，不是 `Exception`。所以 [agent/retry.py](agent/retry.py) `with_retry` 里那句 `except Exception` **不会把它吞掉**——取消会一路穿透重试逻辑，冒到上面这个 `except asyncio.CancelledError`。这正是想要的。反过来，如果它是 `Exception` 的子类，重试代码会误以为这是可重试的 API 错误，把取消信号当网络抖动睡一觉再重试。
+
+**③ 工具执行包成 task，执行前先查 abort**（第四层）：[agent/loop.py:752-756](agent/loop.py#L752-L756)（执行前查）+ [agent/loop.py:806-817](agent/loop.py#L806-L817)（执行中包 task）
+
+```python
+if context.abort_signal and context.abort_signal.is_set():
+    return (tool, ToolResult(content="Tool cancelled: user interrupted", is_error=True))
+...
+tool_task = asyncio.create_task(tool.call(input_data, context))
+self._active_tasks.add(tool_task)
+try:
+    result = await tool_task
+except asyncio.CancelledError:
+    result = ToolResult(content="Tool cancelled: user interrupted", is_error=True)
+finally:
+    self._active_tasks.discard(tool_task)
+```
+
+**④ 工具自己负责清理**：[tools/bash_tool.py:99-105](tools/bash_tool.py#L99-L105) —— BashTool 捕获取消，kill 子进程再 re-raise：
+
+```python
+except asyncio.CancelledError:
+    if proc is not None and proc.returncode is None:
+        proc.kill()      # Windows 上 kill == terminate，都是 TerminateProcess
+    raise               # re-raise 让取消继续向上传播
+```
+
+这一层最关键：`cancel` 只会打断 await，**不会自动 kill 子进程**。如果 BashTool 不 catch 并 kill，`proc.communicate()` 被取消后，那个 `sleep 100` 的进程会变成孤儿继续在后台跑。工具必须自己打扫自己的战场。
+
+**「执行前查 abort」和「包 task 取消」为什么两个都要**：查 abort 兜住「cancel 之后才轮到执行」的工具（cancel 时它还没进入 await）；包 task 兜住「正在 await 中被打断」的工具。只做一个，另一侧就会漏。
+
+---
+
+#### 兜底代码的三个陷阱
+
+写兜底比写主逻辑更容易出错，因为**兜底路径平时不执行，错了也没人知道**。这三个坑都是在本项目的真实代码里踩到的，每个都藏了很久。
+
+**陷阱一：兜底代码从来没被执行过**
+
+[compact/compact.py](compact/compact.py) 里有一段完整的 PTL（prompt too long）重试逻辑：超长就丢掉最旧一组重试，最多 3 次。写得很认真。
+
+但它**一次都没跑过**。因为判断"是否超长"靠的是 `summary.startswith("PROMPT_TOO_LONG")`，而生成摘要的函数在任何异常下都返回 `f"Summary failed: {e}"` —— 永远不可能以那个前缀开头。一个 if 条件不成立，让下面 20 行防御代码变成了纯装饰。
+
+> **怎么防**：给兜底路径写测试。[test_resilience.py](test/test_resilience.py) 的每一条都在强制触发本来不该发生的情况。没有测试覆盖的 except 分支，要默认假设它是坏的。
+
+**陷阱二：错误处理自己制造了新错误**
+
+同一处，`"Summary failed: ..."` 被当成合法摘要，把整段历史替换掉了——**处理失败的代码，比失败本身破坏性更大**。
+
+同类的坑还有一个：空响应重试时如果把空的 assistant 消息也追加进上下文，下一次 API 调用会直接 400（content 不能为空）。所以 [agent/loop.py:342](agent/loop.py#L342) 特意注释了"不把空 assistant 消息写进上下文"。
+
+> **怎么防**：破坏性操作的失败分支，默认动作应该是**什么都不做**（passthrough），而不是"写入一个降级结果"。降级结果要显式设计过才能写。
+
+**陷阱三：抄来的兜底，和你的并发模型不匹配**
+
+给 mailbox 加文件锁时，直接移植了 OpenHarness 的 `exclusive_file_lock`（fcntl / msvcrt，跨平台，看起来很完备）。结果 12 线程并发发送丢了 29/180 条消息，并抛出：
+
+```
+OSError: [Errno 36] Resource deadlock avoided
+```
+
+原因：**Windows 的 `msvcrt.locking` 是按进程判定的，不是按文件句柄**。同进程第二个线程锁同一区间，会立刻报"避免死锁"而不是排队等待。
+
+而 OpenHarness 的队友跑在**子进程**里（它有 subprocess / tmux / in_process 三种后端），只靠文件锁就够；mini-agent 的子 agent 是**同进程协程**，正好落在这把锁不覆盖的那一半。
+
+修法是两层锁（[utils/file_lock.py:56-69](utils/file_lock.py#L56-L69)）：
+
+```python
+with _get_process_lock(str(path.absolute())):   # 第 1 层：进程内 threading.RLock
+    with _exclusive_windows_lock(path):          # 第 2 层：跨进程 msvcrt/fcntl
+        yield
+```
+
+> **怎么防**：抄兜底代码时，先问"**它防的那个场景，和我的场景是同一个吗**"。同样叫"文件锁"，防跨进程竞争和防线程竞争是两件事。这和上面 token 估算常数的教训是同一个道理。
 
 ---
 
@@ -4551,9 +4955,11 @@ _execute_tool()
 | **529 过载 → 切备用模型** | 连续 3 次 529 抛 `FallbackTriggeredError`，换模型继续 | ❌ 只有重试，没有降级模型 |
 | **max_tokens 动态下调** | 解析"input + max_tokens 超限"错误，自动降 max_tokens 重试 | ❌ `max_tokens=8000` 硬编码 |
 | **transcript 进循环前先写** | 否则"发完立刻杀进程"会导致 resume 找不到会话 | ⚠️ 每轮 assistant 后写，第一轮崩溃无救 |
-| **并发工具失败隔离** | 只有 Bash 失败才级联取消兄弟工具，Read/WebFetch 失败不连坐 | ⚠️ `gather` 没传 `return_exceptions=True`，靠内层全捕获掩盖 |
+| **并发工具失败隔离** | 只有 Bash 失败才级联取消兄弟工具，Read/WebFetch 失败不连坐 | ✅ 已补 `return_exceptions=True` + 异常转 is_error（粒度仍是"都不连坐"） |
+| **中断即时生效（四层取消）** | Ctrl+C → 取消 LLM 请求 / 工具 / subprocess | ✅ 已补 `asyncio.Task.cancel` 四层，见第 6 步 |
 | **Redis 断线自动重连** | — | ⚠️ 连接失败后整个进程不再重试 |
 | **花费上限 / token 收益递减检测** | `maxBudgetUsd` + 连续 3 轮增量 < 500 判定原地打转 | ❌ 只有轮次上限 |
+| **压缩失败熔断 / 超时 / passthrough** | `MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES=3` + 25s 超时 + 空摘要回退 | ✅ 已补，见上文「压缩失败时…」 |
 
 反过来也有原型没做、而我们必须自己做的：**Windows GBK 编码兜底**。原型 `utils/Shell.ts` 一律按 utf8 解码子进程输出，全仓库找不到 GBK/cp936 处理——中文 Windows 下子进程输出 GBK 字节流会直接乱码。这条只能自己补，抄不到。
 
@@ -4561,10 +4967,10 @@ _execute_tool()
 
 #### 怎么验证这些闸真的在工作
 
-[test_resilience.py](test_resilience.py) 六组测试，全部用假 LLM 客户端，不联网不烧 token：
+[test_resilience.py](test/test_resilience.py) 十五组测试，全部用假 LLM 客户端，不联网不烧 token：
 
 ```bash
-python test_resilience.py
+python test/test_resilience.py
 ```
 
 ```
@@ -4573,10 +4979,537 @@ python test_resilience.py
 3. max_turns         —— 5 轮上限下恰好调用 5 次 API 就停
 4. 空响应            —— 重试 3 次后报错；只有 thinking 块也算空；有文本不误报
 5. 参数校验          —— 漏参 → InputValidationError；自定义 validate_input 被调用
-6. 中断              —— request_abort() 后不再调 API；下次 run 自动 clear
+6. 中断              —— request_abort() 后下一轮不再调 API；下次 run 自动 clear（四层即时取消见第 6 步）
+7.  压缩失败         —— 消息原样保留；连续 3 次熔断；成功后计数清零
+8.  PTL 重试         —— 重试链真的执行，且每轮真实消息数递减（不是空转）
+9.  并发失败隔离     —— 1 个工具逃逸异常，3 个 tool_use 全部拿到 tool_result
+10. mailbox 并发     —— 12 线程发 × 3 线程 drain，180/180 条无丢失
+11. token 估算       —— 中文 ≈ 666/千字符，英文 ≈ 250/千字符
+12. 参数完整校验     —— 类型/范围/必填三类非法参数全部拦下，合法参数不误伤
+13. 子 Agent 后台    —— spawn 立刻返回；3 个子 Agent 并行耗时 ≈ 1 个而非 3 个
+14. 记忆生命周期     —— 签名去重、召回打点、stale 判定、删除清统计
+15. dream 回滚       —— 子 agent 崩溃后记忆逐字节还原到 dream 前
 ```
 
-关键测试手法：**断言 API 调用次数**。`max_turns=5` 就该恰好调 5 次，空响应就该恰好调 3 次——这类"闸门"类的机制，只测最终输出容易漏掉"多跑了几轮才停"的 bug。
+三个关键测试手法：
+
+- **断言 API 调用次数**。`max_turns=5` 就该恰好调 5 次，空响应就该恰好调 3 次——这类"闸门"类的机制，只测最终输出容易漏掉"多跑了几轮才停"的 bug。
+- **断言"什么都没发生"**。第 7 组的核心断言是 `result.messages == original` —— 失败路径的正确行为是不改动任何东西，这比断言错误消息的文本更本质。
+- **断言进度而非结果**。第 8 组数的是每轮"真实消息数"是否递减。如果只断言"最后成功了"，就发现不了那个「丢掉标记又插回标记、真实内容一条没少」的空转 bug。
+
+
+---
+
+### 17. 综合演示 — 一次跑通 8 个能力
+
+前 16 章是拆开讲每个模块。这一章反过来：**一次运行把它们串起来**。下面所有输出都是真实运行结果，不是示意。
+
+```bash
+python test/clear_storage.py     # 先清空 Redis / Milvus
+python test/demo_showcase.py     # 再跑演示
+```
+
+[demo_showcase.py](test/demo_showcase.py) 跑在一个独立的演示项目里（不污染 mini-agent 自身目录），项目内容很简单：
+
+```
+demo-project-a/
+├── README.md              # 项目说明
+├── settings.json          # 权限配置（mode: acceptEdits）
+└── src/main.py            # PORT = 3000  /  API_KEY = "sk-test-broken"
+```
+
+> `settings.json` 里 `mode` 必须是 `acceptEdits` 或 `bypassPermissions`。默认的 `default` 模式在写操作前要走 CLI 交互确认，而演示是非交互跑的，stdin 读到空字符串会**一律拒绝**——所有写操作都会失败。
+
+---
+
+#### 阶段 1：参数校验 —— 非法参数在执行前被拦下
+
+```
+  timeout 传字符串     → 'timeout': '30s' is not of type 'integer'
+  offset 传负数       → 'offset': -5 is less than the minimum of 0
+  漏传必填字段           → missing required parameter(s): file_path. Read accepts: file_path, offset, limit
+  合法参数             → 放行 (None)
+```
+
+> 三条错误消息都是**写给模型看**的：哪个字段、错在哪、期望什么。模型下一轮能自己改对。详见第 16 章。
+
+---
+
+#### 阶段 2：主循环 + 工具调用
+
+给 Agent 一句自然语言：「读取 src/main.py，把 PORT 从 3000 改成 8080。只改这一处。」
+
+```
+  改动前 src/main.py: 'PORT = 3000\nAPI_KEY = "sk-test-broken"\n'
+  改动后 src/main.py: 'PORT = 8080\nAPI_KEY = "sk-test-broken"\n'
+  耗时 42.0s
+  工具调用轨迹: Executing: Read → Executing: Edit
+```
+
+> 「先 Read 再 Edit」是模型自己决定的路径，没人告诉它要先读。`API_KEY` 那行原样保留——这是 prompt 里「不改没让你改的」在起作用（第 4 章）。
+
+---
+
+#### 阶段 3：后台子 Agent 并行
+
+同时派 3 个子 Agent 干互相独立的活：
+
+```
+  spawn「统计 README」→ a_ew84iv3x
+  spawn「统计 main.py」→ a_30hl1tea
+  spawn「列出文件」→ a_kfw7cn63
+  3 次 spawn 总耗时 110ms（立刻返回，不阻塞）
+  等待 3 个子 Agent 并行完成...
+    a_ew84iv3x  completed   2.2s   统计 README
+    a_30hl1tea  completed   4.1s   统计 main.py
+    a_kfw7cn63  completed   3.1s   列出文件
+  并行墙钟 4.6s   串行需 11.8s   省了 7.2s
+  完成通知 3 条，形式=user / str（普通文本，不是 tool_result）
+      [Background Task a_ew84iv3x completed successfully, exit code 0, took 4.4s]
+        Description: 统计 README
+```
+
+两个数字是重点：
+
+- **spawn 只花 2ms** —— `Agent(...)` 立刻返回 task_id，不等子 Agent 跑完
+- **墙钟 4.6s vs 串行 11.8s** —— 三个子 Agent 真的在同时跑
+
+这来自 `run_in_background` 默认 true（[tools/agent_tool.py](tools/agent_tool.py)）。传 `run_in_background=false` 会退回逐个等待——**单个委托时反而更划算**，因为不用再多花一轮调 `TaskOutput` 取结果。
+
+> 完成通知必须是**普通 user 消息**而不是 `tool_result`：创建任务那次调用已经收到过 "launched in background" 的结果了，同一个 `tool_use_id` 挂两条 `tool_result` 会让下一次 API 调用 400。
+
+---
+
+#### 阶段 4：记忆写入 → 去重 → 召回打点
+
+```
+  演示前已有记忆 0 条
+  写入 demo-port-config → 现有 1 条
+  同内容换名再写 → 记忆数仍为 1 条，返回已有文件 demo-port-config.md（签名去重生效）
+  写入不同内容 → 2 条
+    usage: demo-port-config       用过 2 次
+    usage: demo-stack             用过 1 次
+  stale 候选（60 天没召回）: 无（都是刚用过的）
+```
+
+第二条记忆的正文和第一条只差几个空格（`PORT   已从` vs `PORT 已从`），名字也换了——签名归一化后仍识别为重复，跳过写入并返回已有文件路径（第 6 章）。
+
+---
+
+#### 阶段 5：Session 持久化
+
+```
+  session_id = 7d29a1e1e853
+  转录文件 7d29a1e1e853.jsonl  1160 B
+  Redis 读回 6 条消息, meta.goal=''
+  会话元数据 sessions/index.json 存在=True, 329 B
+```
+
+> 文件和 Redis 双写。Redis 连不上时静默降级到纯文件，运行不受影响（第 8 章）。
+
+---
+
+#### 阶段 6：Worktree 隔离
+
+```
+  Created worktree at ...\demo-project-a\.claude/worktrees\demo-sprint on branch worktree/demo-sprint.
+  隔离区内改写 src/main.py → 'PORT = 9999\nAPI_KEY = "sk-fixed-in-worktree"\n'
+  主目录 src/main.py 仍为 → 'PORT = 8080\nAPI_KEY = "sk-test-broken"\n'
+  Exited worktree. Your work is preserved at ...\.claude/worktrees\demo-sprint
+```
+
+同一个 `src/main.py`，隔离区里是 9999，主目录仍是阶段 2 改出来的 8080——两份互不影响（第 13 章）。
+
+> ⚠️ [utils/worktree.py:144](utils/worktree.py#L144) 用的是 `os.getcwd()` 而不是 `context.working_dir`。所以演示脚本必须先 `os.chdir(DEMO_DIR)`，否则隔离区会建到 mini-agent 自己的目录里。这与"运行时数据跟随项目目录"的设计不一致，是个待修的点。
+
+---
+
+#### 阶段 7：压缩失败兜底
+
+```
+[Compact #1: compressing context (7 rounds, 12 messages)...]
+[Compact failed (1/3): context unchanged]
+  摘要失败 → 消息数 12（压缩前 12），内容一致=True
+  连续失败计数 = 1/3
+[Compact #2 ...]  [Compact failed (2/3): context unchanged]
+[Compact #3 ...]  [Compact failed (3/3): context unchanged]
+[Compact disabled after repeated failures]
+  再失败两次 → 计数 3，后续 check_and_compact 直接跳过（熔断）
+  token 估算：1000 中文字 ≈ 666 token，1000 英文字符 ≈ 250 token
+```
+
+`内容一致=True` 是这段的全部意义：**压缩失败时消息列表逐条不变**。修复前这里会把 `"Summary failed: ..."` 当成摘要写进去，一次网络抖动就销毁整段历史（第 7 章）。
+
+---
+
+#### 阶段 8：mailbox 并发安全
+
+```
+  8 个发送线程 × 10 条 + 3 个 drain 线程
+  收到 80/80 条唯一消息 —— 无丢失
+```
+
+`drain` 的「读 + 清空」整体持锁，且锁是进程内 + 跨进程双层的（第 11 章）。
+
+---
+
+#### 跑完之后盘上留下什么
+
+```
+memory\demo-port-config.md      138 B   ← 记忆文件
+memory\demo-stack.md            150 B
+memory\MEMORY.md                129 B   ← 记忆索引
+memory\usage_index.json         179 B   ← 召回统计
+7d29a1e1e853.jsonl             1160 B   ← 会话转录
+sessions\index.json             329 B   ← 会话元数据
+.claude\tmp\tasks\a_*.out    73~204 B   ← 3 个后台子 Agent 的输出
+.claude\mailbox\*.jsonl                 ← 各 Agent 的 inbox
+.claude\mailbox\*.jsonl.lock      1 B   ← inbox 锁文件
+.claude\worktrees\demo-sprint\          ← 隔离区（ExitWorktree 选了 keep）
+src\main.py                      41 B   ← 被 Agent 改过：PORT = 8080
+```
+
+> 所有运行时数据都落在项目目录里，不写系统临时目录——删掉整个项目目录就等于彻底清干净。
+
+
+---
+
+### 18. 集成 Benchmark — 单元测试全绿，为什么还是跑不通 ⭐⭐⭐⭐⭐
+
+**第 18 步：`RecordingClient` 替换 LLM 客户端 → 录下每次 API 请求真正收到的 system/messages/tools → 断言「第 N 轮产生的状态在第 N+1 轮可见」→ `FLOW_NODES` 覆盖守卫防止新功能漏接**
+
+所属文件：`test/benchmark_integration.py` — `RecordingClient` / `FLOW_NODES` / `check(..., nodes=[...])`
+
+#### 一句话定义
+
+前面 17 章讲的是每个模块**自己**怎么工作。这一章讲的是**模块之间接没接上**——这是两件完全不同的事，而且后者的失败方式更隐蔽。
+
+---
+
+#### 问题：179 项单元测试全绿，功能就是不生效
+
+真实发生过的事：条件 CLAUDE.md 规则（第 14 章）——写了 `paths: '**/*.py'` 的规则，本该在 Agent 碰了 `.py` 文件之后才注入。
+
+单元测试全过：
+- `_classify()` 能正确把有 paths 的规则分到 `_conditional_rules` ✓
+- `activate_rules_for_paths()` 能正确匹配 glob 并激活 ✓
+- `get_active_conditional_rules()` 能返回激活列表 ✓
+- PromptBuilder 能把传入的规则拼进 system prompt ✓
+
+**每一环都对，链条就是不通。** 因为断点在环与环之间，没有任何一个单元测试的视野覆盖到它。
+
+这个 bug 实际上有**两层**，修了外层还留着内层：
+
+| 层 | 断在哪 | 症状 |
+|---|---|---|
+| 外层 | system prompt 只在 `run()` 里 build 一次 | 就算规则激活了，也进不了后续轮次的 prompt |
+| 内层 | `_parse_frontmatter` 是逐行 `key: value` 解析器，不认 YAML 块列表 | `paths` 根本没解析出来，规则从一开始就没被识别成条件规则 |
+
+只修外层（改成每轮重建 system prompt）时，测试看起来"修好了"——因为用内联写法 `paths: **/*.py` 能过。直到集成 benchmark 用块列表写法跑，才暴露出内层：
+
+```yaml
+paths:
+  - '**/*.py'      ← 这行没有冒号，被逐行解析器整行跳过
+```
+
+结果是 `paths` 值为空 → 规则被归类成**无条件规则每轮注入**，条件激活功能静默失效。
+
+> 判断它是缺陷而不是设计的依据：`skills/loader.py` 处理同样的块列表语法一直是对的。**两个加载器对同一份语法行为不一致**，这种不对称几乎总是 bug 的信号。
+
+---
+
+#### 集成断裂的两种形态
+
+```
+形态 1：装配断裂 —— 建了、传了，但循环里从没调用
+   build_everything() 里 new 出来 ✓
+   AgentLoop(...) 参数里传进去 ✓
+   self.xxx = xxx 存下来 ✓
+   ...然后再也没人读过它 ✗
+
+形态 2：跨轮传播断裂 —— 更新了状态，下一轮的消费方读不到
+   第 N 轮：工具执行完 → 激活了某个状态 ✓
+   第 N+1 轮：消费方读的是**上一轮就固化好的快照** ✗
+```
+
+形态 2 更阴险，因为两端的代码都是对的，错的是**时序**。
+
+还有第三种，是把上面两组检查都写完之后才发现的：
+
+```
+形态 3：副作用落错地方 —— 调用成功、返回正常、就是改错了目标
+   工具执行了 ✓
+   返回 is_error=False ✓
+   tool_result 正常回填 ✓
+   ...改动落在了另一个目录 ✗
+```
+
+真实案例：`EnterWorktree` 之后，`Write("src/main.py")` **写进了主目录**，隔离区纹丝不动。
+
+原因是切换只做了一半——`os.chdir()` 改了进程 cwd，但文件工具解析相对路径用的是 `context.working_dir`，那个没改。于是 Bash 在隔离区、Read/Write 在主目录，两套路径基准分叉了。
+
+这个 bug 骗过了前面所有检查：装配是全的（A 组过）、状态传播没问题（B 组过）、消息序列合法（C 组过）、工具返回成功（F 组过）。**没有任何一条断言过"东西写到哪儿去了"。**
+
+---
+
+#### 核心手法：录下真正发出去的请求
+
+单元测试断言的是"函数返回了什么"，集成测试要断言的是"**API 真正收到了什么**"。所以把 LLM 客户端换成录制器：
+
+[test/benchmark_integration.py](test/benchmark_integration.py)：
+
+```python
+class RecordingClient:
+    """替换 loop.client —— 录下每一次 API 请求的完整内容"""
+    async def create(self, **kw):
+        # 深拷贝 messages —— 后续轮次会就地修改同一个 list
+        self.calls.append({
+            "system":   kw.get("system", ""),
+            "messages": json.loads(json.dumps(kw.get("messages", []), default=str)),
+            "tools":    kw.get("tools", []),
+        })
+        return types.SimpleNamespace(content=self._script(len(self.calls)))
+```
+
+两个关键点：
+
+- **必须深拷贝 messages**。`context.messages` 是同一个 list 被逐轮就地修改的，直接存引用的话，跑完之后所有轮次看到的都是最终状态，跨轮断言全部失效——这个测试本身就成了摆设。
+- **装配用真实的 `build_everything()`**，只换客户端。手搭假环境就测不出装配问题了，那恰恰是要测的东西。
+
+于是断言可以这么写：
+
+```python
+loop, rec, _ = build_loop(work, script)
+asyncio.run(drain(loop, "看一下 src/main.py"))
+
+assert MARK not in rec.system_at(1), "第 1 轮就出现了规则 —— 说明没走条件激活"
+assert MARK in rec.system_at(2), "触碰 .py 后规则没进第 2 轮的 system prompt"
+```
+
+**两条断言缺一不可**：只断言第 2 轮有，那么"每轮都无条件注入"这个 bug 会照样通过。
+
+---
+
+#### 八组检查
+
+```bash
+python test/benchmark_integration.py     # 35 条
+```
+
+| 组 | 条数 | 查什么 | 抓的是哪类问题 |
+|---|---|---|---|
+| **A 装配** | 4 | 10 个组件非 None、循环里有调用点、33 个 schema 合法、真进了请求 | 形态 1 |
+| **B 跨轮** | 5 | 条件规则 / 条件技能 / 记忆索引 / 任务通知 / mailbox | 形态 2 |
+| **C 序列** | 4 | tool_use 配对、无空 content、role 交替、thinking 已过滤 | API 400 |
+| **D 持久化** | 3 | transcript、index.json、去重、usage 真落盘 | 写了没生效 |
+| **E 上下文** | 2 | 大结果落盘、MicroCompact 作用在真实请求上 | 算了没用上 |
+| **F 其余节点** | 11 | 两个闸门、四道关卡、分区、compact、resume、dream、双写 | 各节点未接入 |
+| **H 副作用落点** | 3 | worktree 隔离、Write/Edit 落盘、Team 配置位置 | **形态 3**（见下） |
+| **I 上下文不变量** | 1 | 工具执行期间 cwd 与 `context.working_dir` 不许分叉 | 形态 3 |
+| **G 守卫** | 2 | 节点全覆盖、工具全覆盖 | 忘了接 |
+
+A2 那条值得单独说——它是**静态检查**：
+
+```python
+for attr in ("prompt_builder", "claude_md_loader", ..., "micro_compact"):
+    # 找 self.xxx 的「读取」用法：排除掉 self.xxx = ... 这种赋值行
+    uses = [l for l in src.splitlines()
+            if f"self.{attr}" in l and not re.match(rf"\s*self\.{attr}\s*=", l)]
+    if not uses:
+        dead.append(attr)
+assert not dead, f"注入了但循环里从未使用: {dead}"
+```
+
+扫 `agent/loop.py` 的源码，找"只有赋值语句、没有任何读取"的组件。形态 1 的断裂用这一条就能兜住，成本极低。
+
+---
+
+#### 覆盖守卫：让「忘了接」自己变成红灯
+
+前面这些检查解决的是**已知**节点。但真正的痛点是：**每加一个新功能，就多一个可能忘接的地方**。
+
+做法是把第 1 章那张流程图落成一张节点清单：
+
+```python
+FLOW_NODES = {
+    # ---- Loop 前：装配 ----
+    "pre.config":        "加载 .env → Config",
+    "pre.registry":      "ToolRegistry 注册全部工具",
+    ...
+    # ---- Loop 中：每轮 ----
+    "loop.gate_abort":   "⓪ abort 闸门",
+    "loop.cond_rule":    "⑬ 条件 CLAUDE.md 规则激活",
+    ...
+    # ---- Loop 后 ----
+    "post.extract":      "MemoryExtractor 提取 + 去重",
+}    # 当前共 37 个节点
+```
+
+每条检查声明自己覆盖哪些节点：
+
+```python
+check("B1 条件 CLAUDE.md 规则跨轮注入", b1,
+      ["pre.claude_md", "loop.cond_rule", "loop.rebuild_sp"])
+```
+
+最后一道守卫断言全覆盖：
+
+```python
+missing = sorted(set(FLOW_NODES) - COVERED)
+if missing:
+    raise AssertionError(
+        f"{len(missing)} 个流程节点没有任何集成检查覆盖：\n{lines}\n"
+        "—— 新加的功能必须补一条 check(..., nodes=[...])")
+```
+
+往清单里加一个没写检查的节点，立刻红灯：
+
+```
+[FAIL]  G1 流程节点全覆盖
+        1 个流程节点没有任何集成检查覆盖：
+          loop.new_feature     ⑭ 我刚加的新功能（故意不写检查）
+          —— 新加的功能必须补一条 check(..., nodes=[...])
+```
+
+**加功能的流程因此变成：改代码 → 往 `FLOW_NODES` 加一行 → benchmark 逼你补检查。** 「忘了接入」这件事本身成了会失败的测试。
+
+> 这条守卫不检查功能对不对，只检查**有没有人在看**。它的全部价值就是把一个靠自觉的事情变成机械强制的事情。
+
+---
+
+#### 守卫也会漏 —— 它只保证一个方向
+
+上面那个 worktree 的 bug 发生时，G1 是**绿的**，报告"37 个节点全部有检查覆盖"。它没撒谎，但也没帮上忙。
+
+原因是这条守卫只保证了一个方向：
+
+```
+它保证的：   声明了的节点 → 必须有检查      ✓
+它保证不了： 该声明的东西 → 必须被声明      ✗
+```
+
+`FLOW_NODES` 是照着第 1 章那张流程图手工建的，而那张图画的是**主循环**。worktree、MCP、多 Agent、Team 这些不是循环里的步骤，是**模型调用的工具**，在图上只占 ⑪ 里的一个 `tool.call()`。整类子系统就这么被"合法地"漏掉了——照着一张图建清单，就继承了那张图的视野边界。
+
+**手工维护的清单，只能抓住你记得写下来的东西。**
+
+---
+
+#### 闭环：让清单从代码派生
+
+修法是加第二条守卫，枚举的对象换成 `ToolRegistry`——它是代码里客观存在的，不靠人记：
+
+```python
+all_tools = set(registry.get_names())              # 33 个，从注册表读
+uncovered = all_tools - TOOLS_COVERED - WAIVED     # 减去真调用过的、显式豁免的
+assert not uncovered, f"{len(uncovered)} 个工具既没有集成检查也没写豁免"
+```
+
+两个关键设计：
+
+**① `TOOLS_COVERED` 是自动采集的，不靠声明。** 在 `build_loop` 里包一层 `_execute_tool`，工具真正被执行时才记一笔：
+
+```python
+async def tracking_execute(tool_use, ctx):
+    TOOLS_COVERED.add(tool_use.name)
+    return await orig_execute(tool_use, ctx)
+```
+
+这样"写了检查但其实没调到"的假覆盖也会被戳穿。
+
+**② 豁免必须写理由，而且会过期。** 18 个工具因为依赖外网、需要交互 stdin、需要活的 MCP 网关等原因豁免：
+
+```python
+TOOL_COVERAGE_WAIVED = {
+    "WebSearch":       "依赖外网",
+    "AskUserQuestion": "需要交互式 stdin",
+    "mcp":             "需要活的 MCP 网关",
+    ...
+}
+```
+
+守卫同时反向检查——豁免表里出现已经不存在的工具就报错：
+
+```python
+stale = sorted(WAIVED - all_tools)
+assert not stale, f"豁免表里有已不存在的工具（该清理了）: {stale}"
+```
+
+> 这条当场就抓到了东西：我按 `ListMcpResources` 写了豁免，而注册表里的真名是 `mcp__ListMcpResources`。名字对不上 = 豁免其实没生效 = 那个工具处于"以为豁免了、实际裸奔"的状态。
+
+**两条守卫的分工**：G1 管流程节点（手工清单，覆盖循环步骤），G2 管工具（代码派生，覆盖工具子系统）。加工具这个动作本身就会触发 G2，比"记得加节点"硬得多。
+
+---
+
+#### 断言层次：调用成功 ≠ 改对了
+
+工具类的检查还有个陷阱——断言写在"调用发生了"这一层，就抓不住形态 3。对比：
+
+```python
+# ✗ 浅断言：worktree 的 bug 能大摇大摆通过
+assert not result.is_error
+
+# ✓ 深断言：断言副作用落在哪
+assert read(worktree / "src/main.py") == "WT_VERSION"   # 隔离区变了
+assert read(main / "src/main.py")     == "MAIN_VERSION"  # 主目录没变
+```
+
+**两条缺一不可**。只断言隔离区变了，"两个目录都被改"这种情况照样通过。
+
+所以 H 组的规则是：**凡是有状态副作用的工具（Write/Edit/EnterWorktree/TeamCreate/TaskCreate），检查必须断言东西落在哪，不能只断言返回成功。**
+
+I 组则把这件事上升成通用不变量——每次工具执行后，`os.getcwd()` 和 `context.working_dir` 必须指向同一个地方：
+
+```python
+bad = [(n, c, w) for n, c, w in seen if not _same_path(c, w)]
+assert not bad, "工具执行后 cwd 与 context.working_dir 分叉 —— Bash 和文件工具会操作不同目录"
+```
+
+有了这条，将来任何一个新的"目录切换"功能只改一半，都会当场红灯，不用等到有人手写针对性检查。
+
+---
+
+#### 三层测试的分工
+
+| 层 | 脚本 | 数量 | 回答什么问题 |
+|---|---|---|---|
+| 单元 | `benchmark_framework` + `_extended` | 179 | 每个模块自己算得对吗 |
+| 容错 | `test_resilience` | 15 | 出错时兜得住吗（第 16 章） |
+| 集成 | `benchmark_integration` | 35 | 模块之间接上了吗 |
+| 端到端 | `verify_all` | 15 个模块 | 在真实项目里跑得起来吗 |
+
+前三层都不联网、不烧 token（集成层会把 Redis/Milvus 指到不可达地址，走降级分支），改完代码全跑一遍十几秒。
+
+```bash
+python test/benchmark_framework.py           # 80
+python test/benchmark_framework_extended.py  # 99
+python test/test_resilience.py               # 15
+python test/benchmark_integration.py         # 35  ← 本章
+```
+
+> **为什么集成测试值得单独一层？** 因为单元测试的覆盖率再高，也覆盖不到"两个正确的模块之间那条没人负责的缝"。这一章开头那个条件规则的 bug，四个单元测试全绿——缝隙不在任何一个函数里。
+
+---
+
+#### 附带收获：它还会抓住"修 A 引入 B"
+
+修条件规则 bug 的办法是**每轮重建 system prompt**。改完之后单元测试全绿，集成检查也全绿——但整个 benchmark 开始**随机超时**，每次卡在不同的检查上。
+
+用 `faulthandler.dump_traceback_later()` 打栈，看到的是：
+
+```
+prompt/builder.py:443  build()
+  → session/resume.py:130    get_latest()
+  → session/transcript.py:182 list_sessions()
+  → session/redis_store.py:147 → redis GET（阻塞 socket 读）
+```
+
+`build()` 里有一段拼"上次会话摘要"的逻辑，它要打远程存储。原来 `build()` 每次对话只调一次，这个开销无所谓；改成**每轮调**之后，就变成每次 LLM 调用前都做一次跨网络往返。而且是三次——`list_sessions()` 一次，`get_latest()` 里的 `resume()` 一次，`build_summary()` 里再 `resume()` 一次。
+
+修法是缓存：上次会话的摘要在一次对话里不会变，算一次就够。
+
+> 这类问题单元测试永远抓不到——`build()` 的单测传的是假的 `session_resume`，返回速度是内存级的。**只有在真实装配下反复跑，性能回归才会显形。**
+>
+> 顺带一提，这也是为什么集成 benchmark 把 Redis/Milvus 指到不可达地址：每次检查都 `build_everything` 一次，每次新建一个 Redis 连接且从不关闭，跑二十来条就把远程实例的连接数打满，后面全阻塞。想测真实存储，用 `test_storage_connect.py`。
 
 
 

@@ -324,6 +324,27 @@ def _get_session_specific_guidance(enabled_tool_names: set, has_skills: bool) ->
 
 
 # ================================================================
+# 可用技能列表 —— 让 LLM 知道能调哪些技能（含条件技能激活后的新增项）
+# ================================================================
+def _get_available_skills_section(skill_loader) -> str:
+    """对应 SkillTool.prompt() 动态列出的技能清单，注入 system prompt。
+
+    条件技能（有 paths）只有在触碰匹配文件后才进入 get_all()，所以这段
+    必须每轮随 system prompt 重建 —— 否则 LLM 不知道某个技能已可用。
+    """
+    skills = skill_loader.get_all() if skill_loader else []
+    if not skills:
+        return ""
+
+    lines = ["# Available skills", "Invoke a skill with the Skill tool (e.g. Skill(skill=\"<name>\"))."]
+    for s in skills:
+        mode = " (fork)" if getattr(s, "context", "") == "fork" else ""
+        desc = s.description or "(no description)"
+        lines.append(f" - {s.name}{mode}: {desc}")
+    return "\n".join(lines)
+
+
+# ================================================================
 # PromptBuilder —— 对应 getSystemPrompt() — prompts.ts:444-576
 # ================================================================
 class PromptBuilder:
@@ -346,6 +367,8 @@ class PromptBuilder:
         self.memory_recall = MemoryRecall(memory_store)
         self.claude_md_loader = claude_md_loader
         self.session_resume = session_resume
+        # 上次会话摘要的缓存 —— 一次对话内不变，避免每轮重复远程读
+        self._resume_summary_cache = None
 
     def build(
         self,
@@ -392,6 +415,7 @@ class PromptBuilder:
             _get_hooks_section(),
             _get_language_section(),
             _get_session_specific_guidance(enabled_tool_names, has_skills),
+            _get_available_skills_section(self.skill_loader),
             _load_memory_prompt(self.memory_recall),
             # ---- 新增工具引导段 ----
             _get_mcp_section(),
@@ -417,12 +441,22 @@ class PromptBuilder:
                 dynamic_sections.insert(0, claude_md_section)
 
         # ---- Session 恢复（对齐 /resume + autoDream session hint） ----
+        # 结果缓存：build() 现在每轮都调（条件规则要靠重建才能生效），而这段
+        # 会打 3 次远程存储 —— list_sessions() + get_latest 里的 resume() +
+        # build_summary() 里再一次 resume()。上一次会话的摘要在一次对话里不会
+        # 变，没有理由每轮重算，更没有理由每轮做跨网络往返。
         if self.session_resume:
-            latest = self.session_resume.get_latest()
-            if latest and not latest.get("error"):
-                summary = self.session_resume.build_summary(latest["session_id"])
-                if summary:
-                    dynamic_sections.append(summary)
+            if self._resume_summary_cache is None:
+                summary = ""
+                try:
+                    latest = self.session_resume.get_latest()
+                    if latest and not latest.get("error"):
+                        summary = self.session_resume.build_summary(latest["session_id"]) or ""
+                except Exception:
+                    summary = ""   # 存储不可用不该挡住 prompt 构建
+                self._resume_summary_cache = summary
+            if self._resume_summary_cache:
+                dynamic_sections.append(self._resume_summary_cache)
 
 
         if extra_context:

@@ -7,9 +7,10 @@
   通过 mailbox 互相通信，全部完成后 shutdown。
 
 运行:
-  python demo_full_workflow.py
+  python test/demo_full_workflow.py                 # 默认写到演示项目目录
+  DEMO_PROJECT_DIR=/path/to/proj python test/demo_full_workflow.py
 
-运行后检查（文件都保留，不清理）:
+运行后检查（文件都保留，不清理），在演示项目目录下:
   .claude/worktrees/fix-sprint/     — 隔离区（含项目文件副本 + 已修复的文件）
   .claude/mailbox/main.jsonl        — 主 Agent inbox
   .claude/mailbox/worker-001.jsonl  — Worker-1 inbox
@@ -24,9 +25,18 @@ import os
 import sys
 import shutil
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# 脚本在 test/ 下，项目根是上一级
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-project_dir = os.path.dirname(os.path.abspath(__file__))
+# 演示产物写到独立的演示项目，不污染 mini-agent 源码树。
+# （原来这里是 dirname(__file__)，会在框架自己的目录里生成 worktree/mailbox/.tasks，
+#  实测一次运行留下 122 个文件和一个注册进 git 的 worktree。）
+project_dir = os.environ.get("DEMO_PROJECT_DIR", r"E:\xqtd\demo-project-a")
+if not os.path.isdir(project_dir):
+    print(f"演示项目目录不存在: {project_dir}")
+    print("用 DEMO_PROJECT_DIR 环境变量指定一个 git 仓库目录再跑。")
+    sys.exit(1)
+os.chdir(project_dir)   # worktree 工具用的是 os.getcwd()
 
 
 def step_header(step, title):

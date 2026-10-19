@@ -128,10 +128,7 @@ def parse_skill_frontmatter_fields(
     raw_paths = frontmatter.get("paths")
     paths = None
     if raw_paths:
-        if isinstance(raw_paths, str):
-            paths = [p.strip() for p in raw_paths.split(",") if p.strip() and p.strip() != "**"]
-        elif isinstance(raw_paths, list):
-            paths = [str(p) for p in raw_paths if str(p) != "**"]
+        paths = _split_paths(raw_paths)
         if not paths:
             paths = None
 
@@ -206,6 +203,27 @@ def _parse_frontmatter(content: str) -> tuple:
                     value = value.lower() == "true"
                 fm[key] = value
     return fm, body
+
+
+def _split_paths(raw) -> List[str]:
+    """把 paths 值拆成模式列表。
+
+    兼容两种写法：
+      paths: ["*.py", "*.ts"]   ← JSON 数组（frontmatter 解析器只会得到字符串）
+      paths: "*.py, *.ts"       ← 逗号分隔
+    两种都会被拆成干净的 ['*.py', '*.ts']，剥掉括号和引号。
+    """
+    if isinstance(raw, list):
+        return [str(p) for p in raw if str(p) != "**"]
+
+    s = str(raw).strip()
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1]
+    return [
+        p.strip().strip('"').strip("'")
+        for p in s.split(",")
+        if p.strip().strip('"').strip("'") and p.strip().strip('"').strip("'") != "**"
+    ]
 
 
 # ================================================================

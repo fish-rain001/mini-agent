@@ -29,6 +29,8 @@ class BashTool(Tool):
                 },
                 "timeout": {
                     "type": "integer",
+                    "minimum": 1,
+                    "maximum": 600000,
                     "description": "Optional timeout in milliseconds (max 600000)",
                 },
                 "working_dir": {
@@ -56,6 +58,7 @@ class BashTool(Tool):
         timeout_ms = input_data.get("timeout", 120000) / 1000.0
         cwd = input_data.get("working_dir", context.working_dir)
 
+        proc = None
         try:
             # Windows 兼容：用 shell=True
             proc = await asyncio.wait_for(
@@ -93,6 +96,13 @@ class BashTool(Tool):
                 is_error=proc.returncode != 0 and not out_text,
             )
 
+        except asyncio.CancelledError:
+            # 用户 Ctrl+C（request_abort 取消了这个 tool task）。终止子进程后
+            # re-raise，让取消继续向上传播到 _execute_tool 的兜底。Windows 上
+            # kill() 与 terminate() 等价，都是 TerminateProcess（无 SIGTERM）。
+            if proc is not None and proc.returncode is None:
+                proc.kill()
+            raise
         except asyncio.TimeoutError:
             return ToolResult(
                 content=f"Command timed out after {timeout_ms}s: {command}",

@@ -13,7 +13,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from typing import TYPE_CHECKING, Optional
 
 from anthropic.types import MessageParam
@@ -61,6 +63,7 @@ class CompactManager:
     def __init__(self, config: Config):
         self.config = config
         self._compact_count = 0
+        self._consecutive_failures = 0
 
     async def check_and_compact(
         self,
@@ -71,6 +74,11 @@ class CompactManager:
         检查是否需要 compact，如果超过阈值就执行。
         对应 Claude Code 中 autocompact() 的调用位置（query.ts 循环顶部）。
         """
+        # ---- 熔断（对齐 OpenHarness MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES）----
+        # 上下文已经大到压不动时，每轮都重试压缩只是持续烧钱。
+        if self._consecutive_failures >= self._MAX_CONSECUTIVE_FAILURES:
+            return context
+
         estimated_tokens = self._estimate_tokens(context.messages)
 
         threshold = int(self.config.max_context_tokens * self.config.compact_threshold)
@@ -98,6 +106,11 @@ class CompactManager:
     _MAX_PTL_RETRIES = 3
     _PTL_RETRY_MARKER = "[Earlier conversation truncated for compaction retry]"
     _PROMPT_TOO_LONG_PREFIX = "PROMPT_TOO_LONG"
+
+    # 摘要调用的超时与熔断（对齐 OpenHarness COMPACT_TIMEOUT_SECONDS / MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES）
+    _SUMMARY_TIMEOUT_S = 25.0
+    _SUMMARY_MAX_RETRIES = 2       # 压缩不是主路径，别花 10 次退避
+    _MAX_CONSECUTIVE_FAILURES = 3
 
     async def _do_compact(
         self,
@@ -143,6 +156,10 @@ class CompactManager:
 
             # PTL: 丢弃头部 1 组
             if ptl_attempt < self._MAX_PTL_RETRIES:
+                # 先摘掉上一轮插入的合成标记 —— 否则它会被当成"最旧一组"丢掉，
+                # 丢完再插回来，真实内容一条没少，重试原地空转。
+                if to_summarize and to_summarize[0].get("content") == self._PTL_RETRY_MARKER:
+                    to_summarize = to_summarize[1:]
                 groups_to_summarize = group_messages_by_api_round(to_summarize)
                 if len(groups_to_summarize) <= 1:
                     break  # 只剩 1 组，没得丢了
@@ -157,8 +174,15 @@ class CompactManager:
                       f"dropped oldest round, {len(to_summarize)} messages remaining]\n")
 
         if summary is None or summary.startswith(self._PROMPT_TOO_LONG_PREFIX):
-            print("[Compact failed: prompt too long after retries]\n")
+            # passthrough：保持原消息不变。绝不能拿失败结果去替换历史。
+            self._consecutive_failures += 1
+            print(f"[Compact failed ({self._consecutive_failures}/"
+                  f"{self._MAX_CONSECUTIVE_FAILURES}): context unchanged]\n")
+            if self._consecutive_failures >= self._MAX_CONSECUTIVE_FAILURES:
+                print("[Compact disabled after repeated failures]\n")
             return context
+
+        self._consecutive_failures = 0
 
         # 重建消息列表
         summary_msg: MessageParam = {
@@ -176,8 +200,15 @@ class CompactManager:
     async def _generate_summary(
         self,
         messages: list[MessageParam],
-    ) -> str:
-        """调用 LLM 生成对话摘要 —— 使用源码 prompt.ts 的 BASE_COMPACT_PROMPT（line 61-143）"""
+    ) -> Optional[str]:
+        """
+        调用 LLM 生成对话摘要 —— 使用源码 prompt.ts 的 BASE_COMPACT_PROMPT（line 61-143）。
+
+        返回值三态：
+          str（正常）            → 摘要正文
+          _PROMPT_TOO_LONG_PREFIX → 上下文超限，调用方丢弃最旧一组后重试
+          None                   → 其它失败（网络/超时/空响应），调用方保持原上下文不变
+        """
         import anthropic
 
         # 对应 BASE_COMPACT_PROMPT + NO_TOOLS_PREAMBLE（prompt.ts:19-26）
@@ -248,35 +279,73 @@ Here's an example of how your output should be structured:
 
 Please provide your summary based on the conversation so far, following this structure and ensuring precision and thoroughness in your response."""
 
+        # 延迟导入：agent/__init__ 会 import loop，loop 又 import compact，模块级导入会成环
+        from agent.retry import with_retry
+
         client = anthropic.AsyncAnthropic(
             api_key=self.config.api_key,
             base_url=self.config.base_url if self.config.base_url else None,
         )
 
-        try:
-            response = await client.messages.create(
-                model=self.config.model_id,
-                max_tokens=2000,
-                system=compact_prompt,
-                messages=messages,
+        async def _once():
+            return await asyncio.wait_for(
+                client.messages.create(
+                    model=self.config.model_id,
+                    max_tokens=2000,
+                    system=compact_prompt,
+                    messages=messages,
+                ),
+                timeout=self._SUMMARY_TIMEOUT_S,
             )
-            for block in response.content:
-                if block.type == "text":
-                    return block.text
-            return "Summary unavailable."
+
+        try:
+            response = await with_retry(_once, max_retries=self._SUMMARY_MAX_RETRIES)
         except Exception as e:
-            return f"Summary failed: {str(e)}"
+            # PTL 单独返回标记 —— 调用方据此走"丢弃最旧一组重试"分支。
+            # 其余失败一律返回 None：绝不能把错误文本当摘要返回，
+            # 那会让 _do_compact 用 "Summary failed: ..." 替换掉整段历史。
+            if self._is_prompt_too_long(e):
+                return self._PROMPT_TOO_LONG_PREFIX
+            print(f"[Compact: summary call failed ({type(e).__name__}: {e})]\n")
+            return None
+
+        for block in response.content:
+            if block.type == "text" and block.text.strip():
+                return block.text
+        return None  # 空响应也算失败，走 passthrough
+
+    @staticmethod
+    def _is_prompt_too_long(err: Exception) -> bool:
+        """识别"上下文超限"类错误 —— 这类要走 PTL 重试，不是普通失败"""
+        text = str(err).lower()
+        return any(needle in text for needle in (
+            "prompt is too long",
+            "input length and max_tokens exceed context limit",
+            "context_length_exceeded",
+            "too many tokens",
+        ))
+
+    # CJK（中日韩）字符区间 —— 用于分类计数
+    _CJK_RE = re.compile(r"[一-鿿぀-ヿ가-힯]")
 
     def _estimate_tokens(self, messages: list) -> int:
         """
-        粗略估算 token 数。Claude Code 用 tokenCountWithEstimation()。
-        这里用简单估算：1 token ≈ 3.5 字符（英文）或 1.5 字符（中文混合）。
+        粗略估算 token 数。Claude Code 用真 tokenizer（tokenCountWithEstimation）。
+
+        按字符类分开算，而不是用单一常数：
+          CJK    ≈ 1.5 字符/token
+          其余   ≈ 4   字符/token（英文、代码、JSON 结构）
+
+        原来一律 `chars // 2` 在纯英文/代码对话下高估约 2 倍，会过早触发压缩；
+        而 OpenHarness 一律 `chars // 4` 又会把中文低估 2~3 倍，有真溢出风险。
+        中英混合的项目两个常数都不合适，所以分类计数。
         """
-        total_chars = 0
+        cjk = 0
+        other = 0
         for m in messages:
             content = m.get("content", "")
-            if isinstance(content, str):
-                total_chars += len(content)
-            elif isinstance(content, list):
-                total_chars += len(json.dumps(content, default=str))
-        return total_chars // 2  # 混合估算
+            text = content if isinstance(content, str) else json.dumps(content, default=str)
+            n_cjk = len(self._CJK_RE.findall(text))
+            cjk += n_cjk
+            other += len(text) - n_cjk
+        return int(cjk / 1.5 + other / 4)

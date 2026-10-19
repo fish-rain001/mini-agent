@@ -74,8 +74,13 @@ def build_completion_notification(task: TaskState) -> dict:
     """
     构建任务完成通知消息 —— 对齐 enqueueTaskNotification()。
 
-    生成一条 tool_result 样式的系统消息，告诉 LLM 任务已完成。
+    生成一条 user 消息，告诉 LLM 任务已完成。
     不需要 XML <task-notification> 格式——一段格式化文本就够。
+
+    注意必须是普通 user 消息，不能是 tool_result：
+      - 用空 tool_use_id → API 400（找不到配对的 tool_use）
+      - 用创建任务那次调用的 tool_use_id → 同一个 id 有两条 tool_result，
+        同样 400（那次调用已经收到过 "Task created: ..." 的结果了）
     """
     exit_info = ""
     if task.exit_code is not None and task.status != "killed":
@@ -93,15 +98,11 @@ def build_completion_notification(task: TaskState) -> dict:
 
     return {
         "role": "user",
-        "content": [{
-            "type": "tool_result",
-            "tool_use_id": task.tool_use_id or "",
-            "content": (
-                f"[Background Task {task.id} {status_text}{exit_info}{duration}]\n"
-                f"  Description: {task.description}\n"
-                f"  Use TaskOutput(task_id='{task.id}') to read the full output."
-            ),
-        }],
+        "content": (
+            f"[Background Task {task.id} {status_text}{exit_info}{duration}]\n"
+            f"  Description: {task.description}\n"
+            f"  Use TaskOutput(task_id='{task.id}') to read the full output."
+        ),
     }
 
 

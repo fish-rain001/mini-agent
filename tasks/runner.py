@@ -97,9 +97,14 @@ class TaskRunner:
         user_message: str,
         config,          # Config
         tool_registry,   # ToolRegistry
+        system_prompt: str = "",
+        agent_name: str = "main",
     ):
         """
         后台执行 agent 子任务 —— 对应 LocalAgentTask。
+
+        system_prompt / agent_name 由 AgentTool 传入：前者是 .claude/agents/*.md
+        的定义，后者用于把子 agent 注册进 mailbox（队友之间能互发消息）。
         """
         task.mark_running()
         abort = asyncio.Event()
@@ -115,7 +120,11 @@ class TaskRunner:
             loop = AgentLoop(config, tool_registry)
 
             with open(output_path, "w", encoding="utf-8") as out_f:
-                async for chunk in loop.run(user_message):
+                async for chunk in loop.run(
+                    user_message,
+                    system_prompt=system_prompt or None,
+                    agent_name=agent_name,
+                ):
                     if abort.is_set():
                         task.mark_killed()
                         return
@@ -142,6 +151,8 @@ class TaskRunner:
         tool_registry=None,
         cwd: str = ".",
         timeout_s: float = 300,
+        system_prompt: str = "",
+        agent_name: str = "main",
     ):
         """
         启动后台任务 —— 对应 Task.spawn。
@@ -151,7 +162,10 @@ class TaskRunner:
         if task.type == "local_bash":
             coro = self.run_bash(task, command, cwd, timeout_s)
         elif task.type == "local_agent":
-            coro = self.run_agent(task, user_message, config, tool_registry)
+            coro = self.run_agent(
+                task, user_message, config, tool_registry,
+                system_prompt=system_prompt, agent_name=agent_name,
+            )
         else:
             raise ValueError(f"Unknown task type: {task.type}")
 
